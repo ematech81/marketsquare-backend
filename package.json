@@ -8,6 +8,7 @@
     "start": "node src/server.js",
     "seed:admin": "node src/scripts/seedAdmin.js",
     "reset:2fa": "node src/scripts/resetTwoFactor.js",
+    "encrypt:data": "node src/scripts/encryptData.js",
     "test": "node --require ./helpers/setup.js --test --test-concurrency=3"
   },
   "engines": {

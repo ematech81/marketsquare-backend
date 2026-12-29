@@ -2,6 +2,8 @@ const AuditLog = require('../models/AuditLog');
 
 // First match wins. Anything not listed is still logged, under its method and path.
 const ACTIONS = [
+  ['PATCH', /^vendors\/[^/]+\/commission$/, 'Changed a vendor’s commission'],
+  ['PATCH', /^customers\/[^/]+\/status$/, 'Suspended or reinstated an account'],
   ['PATCH', /^vendors\/[^/]+\/status$/, 'Changed a vendor’s status'],
   ['PATCH', /^vendors\/[^/]+\/listing-review$/, 'Changed a vendor’s listing review'],
   ['PATCH', /^vendors\/[^/]+\/delivery$/, 'Changed a vendor’s delivery'],

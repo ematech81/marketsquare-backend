@@ -20,4 +20,30 @@ function signUpload(folder, name) {
   return { cloudName, apiKey, timestamp, folder, signature, ...(publicId ? { publicId } : {}) };
 }
 
-module.exports = { signUpload };
+// Identity documents are uploaded as "authenticated": unlike product photos, they have no address anyone can open.
+const uploadsReady = () => Boolean(process.env.CLOUDINARY_CLOUD_NAME && process.env.CLOUDINARY_API_KEY && process.env.CLOUDINARY_API_SECRET);
+
+const sign = (params, secret) =>
+  crypto
+    .createHash('sha1')
+    .update(`${Object.keys(params).sort().map((k) => `${k}=${params[k]}`).join('&')}${secret}`)
+    .digest('hex');
+
+function signPrivateUpload(folder) {
+  if (!uploadsReady()) throw new HttpError(503, 'Image uploads are not set up yet. Add the Cloudinary keys to api/.env');
+  const { CLOUDINARY_CLOUD_NAME: cloudName, CLOUDINARY_API_KEY: apiKey, CLOUDINARY_API_SECRET: secret } = process.env;
+  const params = { allowed_formats: 'jpg,png,webp', folder, timestamp: Math.floor(Date.now() / 1000), type: 'authenticated' };
+  return { cloudName, apiKey, ...params, signature: sign(params, secret) };
+}
+
+// A link to a private file that stops working after a few minutes.
+function privateUrl({ publicId, format }, minutes = 5) {
+  if (!uploadsReady()) throw new HttpError(503, 'Image uploads are not set up yet. Add the Cloudinary keys to api/.env');
+  const { CLOUDINARY_CLOUD_NAME: cloudName, CLOUDINARY_API_KEY: apiKey, CLOUDINARY_API_SECRET: secret } = process.env;
+  const now = Math.floor(Date.now() / 1000);
+  const params = { expires_at: now + minutes * 60, format, public_id: publicId, timestamp: now, type: 'authenticated' };
+  const query = new URLSearchParams({ ...params, api_key: apiKey, signature: sign(params, secret) });
+  return `https://api.cloudinary.com/v1_1/${cloudName}/image/download?${query}`;
+}
+
+module.exports = { signUpload, signPrivateUpload, privateUrl, uploadsReady };

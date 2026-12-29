@@ -2,6 +2,9 @@ const router = require('express').Router();
 const Order = require('../models/Order');
 const User = require('../models/User');
 const { protect, requireRole } = require('../middleware/auth');
+const { z } = require('zod');
+const validate = require('../middleware/validate');
+const HttpError = require('../utils/httpError');
 const { PAGE_SIZE, pageOf, pagesFor } = require('../utils/paging');
 const { KEPT } = require('../utils/sales');
 
@@ -40,6 +43,7 @@ router.get('/customers', async (req, res) => {
         email: u.email,
         phone: u.phone,
         role: u.role,
+        status: u.status,
         joinedAt: u.createdAt,
         orders: t?.orders ?? 0,
         spent: t?.spent ?? 0,
@@ -47,6 +51,19 @@ router.get('/customers', async (req, res) => {
       };
     }),
   });
+});
+
+// A suspended account cannot sign in or do anything until it is reinstated.
+router.patch('/customers/:id/status', validate(z.object({ status: z.enum(['active', 'suspended']) })), async (req, res) => {
+  const user = await User.findById(req.params.id);
+  if (!user || user.role === 'admin') throw new HttpError(404, 'Customer not found');
+  // Their products would stay on sale: the vendor is suspended first, which hides them.
+  if (user.role === 'vendor' && req.body.status === 'suspended') throw new HttpError(409, 'This person sells on Square Market. Suspend them on the Vendors page first');
+  user.status = req.body.status;
+  // Ends every sign-in, so reinstating the account does not bring old ones back.
+  user.sessionVersion = (user.sessionVersion ?? 0) + 1;
+  await user.save();
+  res.json({ status: user.status });
 });
 
 module.exports = router;

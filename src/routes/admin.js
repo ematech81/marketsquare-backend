@@ -7,6 +7,8 @@ const { protect, requireRole } = require('../middleware/auth');
 const HttpError = require('../utils/httpError');
 const emails = require('../services/emails');
 const { notifyUser } = require('../services/notifications');
+const { privateUrl } = require('../utils/cloudinary');
+const { record } = require('../services/audit');
 
 router.use(protect, requireRole('admin'));
 
@@ -19,6 +21,21 @@ router.get('/vendors', async (req, res) => {
 
 router.get('/vendors/:id', async (req, res) => {
   const vendor = await Vendor.findById(req.params.id).populate('user', 'name email phone');
+  if (!vendor) throw new HttpError(404, 'Vendor not found');
+  res.json({ vendor });
+});
+
+// Opening someone's identity document is written to the activity log, like a change.
+router.get('/vendors/:id/id-photo', async (req, res) => {
+  const vendor = await Vendor.findById(req.params.id).select('businessName idPhoto');
+  if (!vendor?.idPhoto?.publicId) throw new HttpError(404, 'This vendor has not uploaded a photo of their ID');
+  await record(req, req.user, 'Viewed a vendor’s ID photo', vendor.businessName);
+  res.json({ url: privateUrl(vendor.idPhoto) });
+});
+
+// Gives one vendor their own commission rate; null goes back to the store's default.
+router.patch('/vendors/:id/commission', validate(z.object({ commissionRate: z.number().min(0).max(100).nullable() })), async (req, res) => {
+  const vendor = await Vendor.findByIdAndUpdate(req.params.id, { commissionRate: req.body.commissionRate }, { new: true, runValidators: true });
   if (!vendor) throw new HttpError(404, 'Vendor not found');
   res.json({ vendor });
 });

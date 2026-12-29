@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { encrypted } = require('../utils/secretBox');
 
 const vendorSchema = new mongoose.Schema(
   {
@@ -11,10 +12,12 @@ const vendorSchema = new mongoose.Schema(
     // Optional until the CAC question in the plan is settled.
     rcNumber: { type: String, trim: true },
     idType: { type: String, enum: ['nin', 'drivers_license', 'passport', 'voters_card'], required: true },
-    idNumber: { type: String, required: true, trim: true },
+    idNumber: { ...encrypted, required: true },
+    // A photo of the ID, uploaded to Cloudinary as "authenticated": it has no public address.
+    idPhoto: { publicId: String, format: String },
     bank: {
       bankName: { type: String, required: true, trim: true },
-      accountNumber: { type: String, required: true, trim: true },
+      accountNumber: { ...encrypted, required: true },
       accountName: { type: String, required: true, trim: true },
     },
     status: {
@@ -40,7 +43,19 @@ const vendorSchema = new mongoose.Schema(
     deliveryRates: [{ state: { type: String, required: true }, fee: { type: Number, required: true, min: 0 }, estimatedDays: { type: Number, default: 3, min: 1, max: 30 }, _id: false }],
     reviewedAt: Date,
   },
-  { timestamps: true }
+  {
+    timestamps: true,
+    toObject: { getters: true, virtuals: false },
+    toJSON: {
+      getters: true,
+      virtuals: false,
+      transform: (doc, out) => {
+        out.hasIdPhoto = Boolean(out.idPhoto?.publicId);
+        delete out.idPhoto;
+        return out;
+      },
+    },
+  }
 );
 
 module.exports = mongoose.model('Vendor', vendorSchema);
