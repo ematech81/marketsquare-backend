@@ -12,7 +12,8 @@ app.set('trust proxy', 1);
 app.use(helmet());
 // CLIENT_URL can list several origins (storefront and dashboard), separated by commas.
 app.use(cors({ origin: clientUrl.split(',').map((o) => o.trim()), credentials: true }));
-app.use(morgan('dev'));
+// Full request lines on a live server, short ones while developing.
+app.use(morgan(process.env.NODE_ENV === 'production' ? 'combined' : 'dev', { skip: (req) => req.originalUrl === '/api/health' }));
 app.use(express.json());
 
 app.use('/api/health', require('./routes/health'));
