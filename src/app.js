@@ -17,9 +17,13 @@ app.use(express.json());
 
 app.use('/api/health', require('./routes/health'));
 app.use('/api/auth', require('./routes/auth'));
+app.use('/api/auth', require('./routes/account'));
 app.use('/api/notifications', require('./routes/notifications'));
 app.use('/api/vendors', require('./routes/vendors'));
+// Before every admin route, so each successful change is written to the activity log.
+app.use('/api/admin', require('./services/audit').auditAdmin);
 app.use('/api/admin', require('./routes/admin'));
+app.use('/api/admin', require('./routes/adminActivity'));
 app.use('/api/admin', require('./routes/adminCatalog'));
 app.use('/api/admin', require('./routes/adminOverview'));
 app.use('/api/admin', require('./routes/adminOrders'));

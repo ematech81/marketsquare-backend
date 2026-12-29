@@ -118,6 +118,21 @@ function passwordReset(user, link) {
 
 module.exports = { esc, orderReceived, newOrderAlert, shipmentUpdate, vendorDecision, passwordReset };
 
+function verifyEmail(user, link) {
+  const text = `Hi ${user.name},\n\nConfirm your email address with this link. It works for 24 hours.\n${link}\n\nIf you did not create this account, you can ignore this email.`;
+  const html = wrap('Confirm your email', `<p>Hi ${esc(user.name)}, use the button below to confirm your email address. It works for 24 hours.</p>${button(link, 'Confirm my email')}<p style="color:#4A5568;font-size:13px">If you did not create this account, you can ignore this email.</p>`);
+  return sendMail({ to: user.email, subject: 'Confirm your Square Market email', text, html });
+}
+
+// Sent after a change to how the account is protected, so the owner hears of one they did not make.
+function securityNotice(user, what) {
+  const line = 'If this was not you, reset your password now and contact Square Market.';
+  const text = `Hi ${user.name},\n\n${what}.\n${line}`;
+  return sendMail({ to: user.email, subject: `Square Market: ${what.toLowerCase()}`, text, html: wrap(what, `<p>Hi ${esc(user.name)},</p><p>${esc(line)}</p>`) });
+}
+module.exports.verifyEmail = verifyEmail;
+module.exports.securityNotice = securityNotice;
+
 // Tells the customer where their return has got to.
 function returnUpdate(order, user, heading, line) {
   const to = order.contactEmail || user.email;

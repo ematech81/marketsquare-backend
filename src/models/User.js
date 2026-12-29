@@ -13,6 +13,17 @@ const userSchema = new mongoose.Schema(
     // Password reset: only a hash of the emailed token is stored.
     resetTokenHash: { type: String, select: false },
     resetExpires: { type: Date, select: false },
+    // Set when the person opens the link sent to their email address.
+    emailVerifiedAt: Date,
+    verifyTokenHash: { type: String, select: false },
+    verifyExpires: { type: Date, select: false },
+    // Second sign-in step with an authenticator app. The key is stored encrypted, backup codes only as hashes.
+    totpEnabled: { type: Boolean, default: false },
+    totpSecret: { type: String, select: false },
+    totpLastStep: { type: Number, select: false },
+    totpFails: { type: Number, default: 0, select: false },
+    totpLockedUntil: { type: Date, select: false },
+    backupCodes: { type: [String], default: undefined, select: false },
   },
   { timestamps: true }
 );
@@ -25,6 +36,8 @@ userSchema.methods.toPublic = function toPublic() {
     phone: this.phone,
     role: this.role,
     status: this.status,
+    emailVerified: Boolean(this.emailVerifiedAt),
+    twoFactor: Boolean(this.totpEnabled),
   };
 };
 

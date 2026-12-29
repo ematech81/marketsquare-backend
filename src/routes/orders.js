@@ -25,6 +25,7 @@ const HttpError = require('../utils/httpError');
 const { checkoutLimiter } = require('../middleware/rateLimit');
 const fields = require('../utils/fields');
 const { assertCodMessageLimit } = require('../services/messageLimits');
+const { assertVerifiedEmail } = require('../services/verification');
 
 router.use(protect);
 
@@ -151,6 +152,7 @@ router.post('/checkout', checkoutLimiter, validate(checkoutSchema), async (req, 
   if (cod) {
     const { codEnabled, codMaxAmount } = await getStoreSettings();
     if (!codEnabled) throw new HttpError(400, 'Pay on delivery is not available right now. Please pay online');
+    assertVerifiedEmail(req.user, 'order with pay on delivery');
     // Cash is only collected by Square Market. A vendor who delivers their own orders is never handed cash that
     // belongs to the platform, so those orders are paid online (the same rule Konga uses for seller-delivered orders).
     if (deliveries.some((d) => d.mode === 'vendor')) {

@@ -1,4 +1,5 @@
 const router = require('express').Router();
+const { assertVerifiedEmail } = require('../services/verification');
 const { z } = require('zod');
 const Vendor = require('../models/Vendor');
 const validate = require('../middleware/validate');
@@ -42,6 +43,7 @@ router.post('/apply', protect, requireRole('customer'), categoryLimiter, validat
   if (await Vendor.exists({ user: req.user._id })) {
     throw new HttpError(409, 'You have already applied to sell on Square Market');
   }
+  assertVerifiedEmail(req.user, 'apply to sell');
   // A category that is not in the list yet is added to the shared list.
   const { category } = await findOrCreateCategory(req.body.category);
   const vendor = await Vendor.create({ ...req.body, category: category.name, user: req.user._id });
