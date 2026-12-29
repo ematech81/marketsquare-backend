@@ -60,9 +60,16 @@ process.on('uncaughtException', (err) => {
   shutDown('Uncaught exception', 1);
 });
 
-connectDb().catch(async (err) => {
-  console.error('MongoDB connection failed. Check MONGODB_URI in api/.env');
-  await reportError(err, 'Connecting to the database');
-  // In production the host restarts it and tries again.
-  if (nodeEnv === 'production') shutDown('Database unavailable', 1);
-});
+// A first connection that fails is not retried by the database library, so it is done here. Otherwise a server started
+// while the network or Atlas was unavailable would stay broken until someone restarted it.
+function connect() {
+  connectDb().catch(async (err) => {
+    console.error('MongoDB connection failed. Check MONGODB_URI in api/.env, and that Atlas allows your address.');
+    await reportError(err, 'Connecting to the database');
+    // In production the host restarts it and tries again.
+    if (nodeEnv === 'production') return shutDown('Database unavailable', 1);
+    console.log('Trying the database again in 10 seconds');
+    setTimeout(connect, 10000);
+  });
+}
+connect();
