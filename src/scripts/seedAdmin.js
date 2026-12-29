@@ -18,7 +18,8 @@ async function run() {
   const passwordHash = await bcrypt.hash(password, 12);
   await User.findOneAndUpdate(
     { email },
-    { name, email, phone, passwordHash, role: 'admin', status: 'active' },
+    // A new password also ends every earlier sign-in.
+    { $set: { name, email, phone, passwordHash, role: 'admin', status: 'active' }, $inc: { sessionVersion: 1 } },
     { upsert: true, setDefaultsOnInsert: true }
   );
   console.log(`Admin ready: ${email}`);

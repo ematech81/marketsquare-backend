@@ -5,7 +5,7 @@ const Vendor = require('../models/Vendor');
 const HttpError = require('../utils/httpError');
 const { moveShipment } = require('./shipments');
 const { notifyUser, notifyAdmins } = require('./notifications');
-const { sendMail } = require('./mailer');
+const { announceRefundDue } = require('./refunds');
 
 const REASONS = ['Changed my mind', 'Ordered by mistake', 'Found a better price', 'Delivery would take too long', 'Need to change the address or items', 'Other'];
 
@@ -28,24 +28,6 @@ async function whyNotCancellable(order) {
   }
   if (live.some((s) => s.dispute?.status === 'open')) return 'You have reported a problem with this order, so it cannot be cancelled now.';
   return null;
-}
-
-// What is owed back to the customer after a paid online order is cancelled. Square Market refunds it by hand from the
-// KoraPay dashboard, then marks it as refunded.
-async function markRefundDue(order, amount) {
-  await Order.updateOne({ _id: order._id }, { $set: { refund: { status: 'due', amount, dueAt: new Date() } } });
-  notifyAdmins({
-    type: 'admin_refund_due',
-    title: 'Refund due',
-    body: `Order ${order.orderNumber} was cancelled. Refund ${money(amount)} from your KoraPay dashboard, then mark it refunded.`,
-    link: `/orders/${order.orderNumber}`,
-  });
-  sendMail({
-    to: process.env.ADMIN_ALERT_EMAIL,
-    subject: `Refund due: order ${order.orderNumber} (${money(amount)})`,
-    text: `Order ${order.orderNumber} was cancelled after the customer paid ${money(amount)}. Refund it from your KoraPay dashboard, then open the order in the dashboard and mark it as refunded.`,
-    html: `<p>Order ${order.orderNumber} was cancelled after the customer paid ${money(amount)}. Refund it from your KoraPay dashboard, then open the order in the dashboard and mark it as refunded.</p>`,
-  });
 }
 
 // Tells each vendor whose items were in the order, so they stop packing.
@@ -85,8 +67,9 @@ async function cancelOrder(order, { by, reason, note }) {
   await Order.updateOne({ _id: order._id }, { $set: base });
 
   const fresh = await Order.findById(order._id);
-  // An online payment must be refunded. Pay on delivery has taken no money.
-  if (fresh.paymentStatus === 'paid' && fresh.paymentMethod === 'online') await markRefundDue(fresh, fresh.paidAmount ?? fresh.total);
+  // Cancelling each package above added what was paid for it to the refund. Square Market sends it by hand from KoraPay.
+  const owed = fresh.refund?.status === 'due' ? fresh.refund.amount : 0;
+  if (owed > 0) announceRefundDue(fresh, owed, 'the order was cancelled');
 
   const user = await User.findById(order.user);
   if (user) {
@@ -94,8 +77,8 @@ async function cancelOrder(order, { by, reason, note }) {
       type: 'order_cancelled',
       title: 'Order cancelled',
       body:
-        fresh.paymentStatus === 'paid' && fresh.paymentMethod === 'online'
-          ? `Order ${order.orderNumber} is cancelled. We will refund ${money(fresh.paidAmount ?? fresh.total)} to you.`
+        owed > 0
+          ? `Order ${order.orderNumber} is cancelled. We will refund ${money(owed)} to you.`
           : `Order ${order.orderNumber} is cancelled.`,
       link: `/orders/${order.orderNumber}`,
     });

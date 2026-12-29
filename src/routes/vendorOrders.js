@@ -7,7 +7,6 @@ const { requireVendor } = require('../middleware/vendor');
 const HttpError = require('../utils/httpError');
 const { moveShipment, MAX_CODE_TRIES } = require('../services/shipments');
 const { grossOf } = require('../services/wallet');
-const { sendMail } = require('../services/mailer');
 const Order = require('../models/Order');
 const { notifyAdmins } = require('../services/notifications');
 
@@ -93,13 +92,14 @@ router.patch('/shipments/:id/status', validate(statusSchema), async (req, res) =
     });
   }
 
-  // The customer has paid, so the admin must know to arrange the refund.
+  // A paid package also records a refund (see moveShipment). Square Market is told who cancelled either way.
   if (status === 'cancelled') {
-    sendMail({
-      to: process.env.ADMIN_ALERT_EMAIL,
-      subject: `${req.vendor.businessName} cancelled a shipment`,
-      text: `${req.vendor.businessName} cancelled a shipment that was already paid for. Please refund the customer from your KoraPay dashboard.`,
-      html: `<p>${req.vendor.businessName} cancelled a shipment that was already paid for. Please refund the customer from your KoraPay dashboard.</p>`,
+    const order = await Order.findById(shipment.order).select('orderNumber');
+    notifyAdmins({
+      type: 'admin_vendor_cancelled',
+      title: 'A vendor cancelled a package',
+      body: `${req.vendor.businessName} cancelled their items in order ${order?.orderNumber}.`,
+      link: `/orders/${order?.orderNumber}`,
     });
   }
   res.json({ shipment });

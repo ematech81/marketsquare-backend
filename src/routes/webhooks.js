@@ -28,7 +28,16 @@ router.post('/korapay', async (req, res) => {
   if (event === 'charge.success' && data.status === 'success') {
     const order = await Order.findOne({ checkoutReference: data.reference });
     // An event for a reference we do not know: acknowledge so the router does not keep retrying it.
-    if (!order) return res.status(200).json({ ok: true, ignored: true });
+    if (!order) {
+      // The signature is genuine, so real money arrived: a person has to find out whose it is.
+      notifyAdmins({
+        type: 'admin_unknown_payment',
+        title: 'Payment with no order',
+        body: `KoraPay reports a payment for ${String(data.reference).slice(0, 80)}, which matches no order. Check your KoraPay dashboard.`,
+        link: '/orders',
+      });
+      return res.status(200).json({ ok: true, ignored: true });
+    }
     // The customer cancelled, then paid anyway (for example from a payment page they left open). Nothing is shipped,
     // and the money must go back.
     if (order.paymentStatus === 'cancelled') {

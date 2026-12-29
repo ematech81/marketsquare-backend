@@ -157,7 +157,11 @@ test('forgotten passwords can be reset with the emailed link, once', async () =>
   assert.equal((await call('POST', '/auth/reset', { body: { token, password: 'anotherpass1' } })).status, 400); // used up
 
   assert.equal((await call('POST', '/auth/login', { body: { email: 'ada@example.com', password: 'password123' } })).status, 401);
-  assert.equal((await call('POST', '/auth/login', { body: { email: 'ada@example.com', password: 'newpassword1' } })).status, 200);
+  const again = await call('POST', '/auth/login', { body: { email: 'ada@example.com', password: 'newpassword1' } });
+  assert.equal(again.status, 200);
+  // The reset signed out the earlier session, so carry on with the new one.
+  assert.equal((await call('GET', '/auth/me', { token: ada })).status, 401);
+  ada = again.data.token;
 });
 
 test('vendor decisions email the applicant', async () => {

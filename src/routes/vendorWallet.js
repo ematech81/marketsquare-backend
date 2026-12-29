@@ -12,6 +12,7 @@ const HttpError = require('../utils/httpError');
 const { getStoreSettings } = require('../services/storeSettings');
 const { releaseDueEarnings } = require('../services/wallet');
 const { sendMail } = require('../services/mailer');
+const { esc } = require('../services/emails');
 
 router.use(protect, requireVendor);
 
@@ -106,7 +107,7 @@ router.post('/payouts', validate(z.object({ amount: z.number().int('Enter a whol
     to: process.env.ADMIN_ALERT_EMAIL,
     subject: `Payout request: ${vendor.businessName} ${naira(amount)}`,
     text: `${vendor.businessName} asked to be paid ${naira(amount)}. Open the dashboard, go to Payouts, pay them, then mark it as paid.`,
-    html: `<p>${vendor.businessName} asked to be paid ${naira(amount)}. Open the dashboard, go to Payouts, pay them, then mark it as paid.</p>`,
+    html: `<p>${esc(vendor.businessName)} asked to be paid ${naira(amount)}. Open the dashboard, go to Payouts, pay them, then mark it as paid.</p>`,
   });
   notifyAdmins({ type: 'admin_payout_request', title: 'Payout requested', body: `${vendor.businessName} asked for ${naira(amount)}.`, link: '/payouts' });
   res.status(201).json({ payout, balance: vendor.walletBalance });

@@ -51,7 +51,24 @@ router.post('/products', validate(productSchema), async (req, res) => {
   res.status(201).json({ product });
 });
 
-const urlsOf = (images) => images.map((i) => i.url).join('|');
+// Everything a customer can read or see on a listing. Price and stock are left out on purpose.
+const shownToCustomers = (p) =>
+  JSON.stringify([
+    p.title,
+    p.description,
+    String(p.category),
+    Boolean(p.ageRestricted),
+    p.brand || '',
+    p.sku || '',
+    p.gtin || '',
+    p.seoTitle || '',
+    p.seoDescription || '',
+    [...(p.tags ?? [])],
+    [...(p.highlights ?? [])],
+    (p.details ?? []).map((d) => [d.label, d.value]),
+    (p.variants ?? []).map((v) => [v.name, [...v.options]]),
+    p.images.map((i) => [i.url, i.alt || '']),
+  ]);
 
 router.put('/products/:id', validate(productSchema), async (req, res) => {
   await assertCategory(req.body.category);
@@ -62,11 +79,7 @@ router.put('/products/:id', validate(productSchema), async (req, res) => {
   // Changing what a customer reads or sees on a live product sends it back for review. Price and stock never do.
   // Turning the 18+ mark on or off counts, so a vendor cannot quietly remove it.
   const contentChanged =
-    Boolean(product.ageRestricted) !== Boolean(req.body.ageRestricted) ||
-    product.title !== req.body.title ||
-    product.description !== req.body.description ||
-    String(product.category) !== req.body.category ||
-    urlsOf(product.images) !== urlsOf(req.body.images);
+    shownToCustomers(product) !== shownToCustomers(req.body) || Boolean(req.body.slug && req.body.slug !== product.slug);
 
   let status;
   if (req.body.status === 'draft') status = 'draft';

@@ -7,10 +7,11 @@ const Shipment = require('../models/Shipment');
 const validate = require('../middleware/validate');
 const { protect } = require('../middleware/auth');
 const HttpError = require('../utils/httpError');
+const { isSelling } = require('../services/sellers');
 
 const findProduct = async (slug) => {
   const product = await Product.findOne({ slug, status: 'active' });
-  if (!product) throw new HttpError(404, 'Product not found');
+  if (!product || !(await isSelling(product.vendor))) throw new HttpError(404, 'Product not found');
   return product;
 };
 

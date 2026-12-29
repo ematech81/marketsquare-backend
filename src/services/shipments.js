@@ -8,6 +8,7 @@ const wallet = require('./wallet');
 const Shipment = require('../models/Shipment');
 const { progressOf } = require('./orderProgress');
 const { settleCodOrder } = require('./orders');
+const { recordShipmentRefund, announceRefundDue } = require('./refunds');
 
 const FLOW = ['placed', 'confirmed', 'packed', 'shipped', 'delivered'];
 const MAX_CODE_TRIES = 5;
@@ -31,12 +32,15 @@ async function moveShipment(shipment, status, allowed, opts = {}) {
   if (shipment.status === 'delivered' || shipment.status === 'cancelled') {
     throw new HttpError(409, `This shipment is already ${shipment.status}`);
   }
+  if (shipment.dispute?.status === 'refunded') throw new HttpError(409, 'This package was refunded, so it is closed');
+  const from = shipment.status;
+  const restock = [];
 
   if (status === 'cancelled') {
-    // Put the stock back, once, for the lines whose stock was taken at payment.
+    // The stock taken at payment goes back once the cancellation is saved.
     for (const item of shipment.items) {
       if (item.stockTaken) {
-        await Product.updateOne({ _id: item.product }, { $inc: { stock: item.quantity } });
+        restock.push({ product: item.product, quantity: item.quantity });
         item.stockTaken = false;
       }
     }
@@ -65,12 +69,17 @@ async function moveShipment(shipment, status, allowed, opts = {}) {
   if (status === 'delivered') {
     if (by === 'vendor') {
       if (!selfDelivered) throw new HttpError(403, 'Square Market delivers this order, so only Square Market can mark it delivered');
-      if (shipment.codeAttempts >= MAX_CODE_TRIES) {
+      // Each try is counted in the database BEFORE the code is compared, so sending many guesses at once
+      // cannot get more than MAX_CODE_TRIES of them checked.
+      const counted = await Shipment.findOneAndUpdate(
+        { _id: shipment._id, status: 'shipped', codeAttempts: { $not: { $gte: MAX_CODE_TRIES } } },
+        { $inc: { codeAttempts: 1 } },
+        { new: true }
+      );
+      if (!counted) {
         throw new HttpError(429, 'Too many wrong codes. Ask the customer to tap "I received my order", or contact Square Market');
       }
       if (!opts.code || !shipment.deliveryCode || !sameCode(opts.code, shipment.deliveryCode)) {
-        shipment.codeAttempts += 1;
-        await shipment.save();
         throw new HttpError(400, 'code: That code is not right. Ask the customer for the 6-digit code from their order page');
       }
       shipment.deliveredBy = 'code';
@@ -83,7 +92,27 @@ async function moveShipment(shipment, status, allowed, opts = {}) {
 
   shipment.status = status;
   shipment.timeline.push({ status, at: new Date() });
-  await shipment.save();
+  // Saved only if nothing else moved or refunded this shipment in the meantime.
+  shipment.$where = { status: from, 'dispute.status': { $ne: 'refunded' } };
+  try {
+    await shipment.save();
+  } catch (err) {
+    if (err.name === 'DocumentNotFoundError' || err.name === 'VersionError') throw new HttpError(409, 'This shipment just changed. Please refresh and try again');
+    throw err;
+  }
+
+  if (status === 'cancelled') {
+    for (const line of restock) await Product.updateOne({ _id: line.product }, { $inc: { stock: line.quantity } });
+    // Money already paid for this package is now owed back.
+    const owed = await recordShipmentRefund(shipment);
+    // When a whole order is being cancelled, one message for all of it is sent by the caller.
+    if (owed > 0 && !opts.silent) {
+      const order = await Order.findById(shipment.order).select('orderNumber');
+      announceRefundDue(order, owed, 'a package was cancelled');
+    }
+    // Pay on delivery: this may have been the last package still on its way.
+    await settleCodOrder(shipment.order);
+  }
 
   // A delivered shipment pays the vendor (into their pending balance, which is released after the protection period).
   if (status === 'delivered') {

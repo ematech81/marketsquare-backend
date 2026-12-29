@@ -30,6 +30,7 @@ async function creditForDelivery(shipment) {
   if (!vendor) return null;
 
   if (await WalletTransaction.exists({ shipment: shipment._id, type: 'sale' })) return null; // already credited
+  if (await Shipment.exists({ _id: shipment._id, 'dispute.status': 'refunded' })) return null; // refunded, nothing is earned
 
   const settings = await getStoreSettings();
   const gross = grossOf(shipment);
@@ -72,7 +73,7 @@ async function releaseOne(shipmentId) {
       'earning.net': { $exists: true },
       'earning.releasedAt': { $exists: false },
       'earning.reversedAt': { $exists: false },
-      'dispute.status': { $ne: 'open' },
+      'dispute.status': { $nin: ['open', 'refunded'] },
     },
     { $set: { 'earning.releasedAt': new Date() } },
     { new: true }
@@ -100,7 +101,7 @@ async function releaseDueEarnings({ vendorId } = {}) {
     'earning.releasedAt': { $exists: false },
     'earning.reversedAt': { $exists: false },
     'earning.releaseAt': { $lte: new Date() },
-    'dispute.status': { $ne: 'open' },
+    'dispute.status': { $nin: ['open', 'refunded'] },
   };
   if (vendorId) filter.vendor = vendorId;
   const due = await Shipment.find(filter).select('_id');

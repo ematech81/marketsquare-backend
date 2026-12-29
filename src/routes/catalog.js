@@ -6,6 +6,7 @@ const { protect, requireRole } = require('../middleware/auth');
 const { findOrCreateCategory } = require('../services/categories');
 const { loadAll, withDescendants, pathOf } = require('../services/categoryTree');
 const { categoryLimiter } = require('../middleware/rateLimit');
+const { blockedVendorIds } = require('../services/sellers');
 
 const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -59,10 +60,10 @@ router.get('/products', async (req, res) => {
   const page = Math.max(1, parseInt(req.query.page, 10) || 1);
   const limit = Math.min(48, Math.max(1, parseInt(req.query.limit, 10) || 12));
 
-  const filter = { status: 'active' };
+  const filter = { status: 'active', $and: [{ vendor: { $nin: await blockedVendorIds() } }] };
   if (q) {
     const rx = { $regex: escapeRegex(String(q).trim()), $options: 'i' };
-    filter.$and = [{ $or: [{ title: rx }, { brand: rx }, { tags: rx }] }];
+    filter.$and.push({ $or: [{ title: rx }, { brand: rx }, { tags: rx }] });
   }
   if (category) {
     // Several categories can be chosen at once: category=fashion,beauty.
@@ -111,8 +112,8 @@ router.get('/products', async (req, res) => {
 router.get('/products/:slug', async (req, res) => {
   const product = await Product.findOne({ $or: [{ slug: req.params.slug }, { oldSlugs: req.params.slug }], status: 'active' })
     .populate('category', 'name slug')
-    .populate('vendor', 'businessName');
-  if (!product) throw new HttpError(404, 'Product not found');
+    .populate('vendor', 'businessName status');
+  if (!product || (product.vendor && product.vendor.status !== 'approved')) throw new HttpError(404, 'Product not found');
   // The full trail, for the breadcrumb: Fashion > Men's fashion > Men's shoes.
   const categoryPath = pathOf(await loadAll(), product.category._id);
   res.json({ product: { ...publicProduct(product), categoryPath } });

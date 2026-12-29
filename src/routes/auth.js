@@ -11,16 +11,23 @@ const crypto = require('crypto');
 const { authLimiter } = require('../middleware/rateLimit');
 const { webUrl } = require('../config/env');
 const emails = require('../services/emails');
+const fields = require('../utils/fields');
 
 router.use(['/login', '/register', '/forgot', '/reset'], authLimiter);
 
 const phone = z.string().trim().regex(/^(\+234|0)\d{10}$/, 'Enter a valid Nigerian phone number');
 
+// bcrypt only reads the first 72 bytes of a password, so anything longer is refused rather than silently cut.
+const newPassword = z
+  .string()
+  .min(8, 'Password must be at least 8 characters')
+  .refine((p) => Buffer.byteLength(p) <= 72, 'Keep the password under 72 characters');
+
 const registerSchema = z.object({
-  name: z.string().trim().min(2, 'Enter your name'),
-  email: z.string().trim().toLowerCase().email('Enter a valid email'),
+  name: fields.name('Enter your name'),
+  email: fields.email,
   phone,
-  password: z.string().min(8, 'Password must be at least 8 characters'),
+  password: newPassword,
 });
 
 const loginSchema = z.object({
@@ -52,7 +59,10 @@ const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
 // Always answers the same way, so nobody can use this to find out which emails have accounts.
 router.post('/forgot', validate(z.object({ email: z.string().trim().toLowerCase().email('Enter a valid email') })), async (req, res) => {
   const user = await User.findOne({ email: req.body.email });
-  if (user && user.status === 'active') {
+  // One reset email every 5 minutes per account, so nobody can flood an inbox with them. The link lasts an hour,
+  // so "sent less than 5 minutes ago" means it expires more than 55 minutes from now.
+  const justSent = user && (await User.exists({ _id: user._id, resetExpires: { $gt: new Date(Date.now() + 55 * 60 * 1000) } }));
+  if (user && user.status === 'active' && !justSent) {
     const token = crypto.randomBytes(32).toString('hex');
     user.resetTokenHash = sha256(token);
     user.resetExpires = new Date(Date.now() + 60 * 60 * 1000);
@@ -62,12 +72,13 @@ router.post('/forgot', validate(z.object({ email: z.string().trim().toLowerCase(
   res.json({ message: 'If that email has an account, we have sent a link to reset the password.' });
 });
 
-router.post('/reset', validate(z.object({ token: z.string().min(20), password: z.string().min(8, 'Password must be at least 8 characters') })), async (req, res) => {
+router.post('/reset', validate(z.object({ token: z.string().min(20), password: newPassword })), async (req, res) => {
   const user = await User.findOne({ resetTokenHash: sha256(req.body.token), resetExpires: { $gt: new Date() } }).select('+resetTokenHash +resetExpires');
   if (!user) throw new HttpError(400, 'This reset link is not valid or has expired. Ask for a new one');
   user.passwordHash = await bcrypt.hash(req.body.password, 12);
   user.resetTokenHash = undefined;
   user.resetExpires = undefined;
+  user.sessionVersion = (user.sessionVersion ?? 0) + 1;
   await user.save();
   res.json({ message: 'Your password has been changed. You can sign in now.' });
 });

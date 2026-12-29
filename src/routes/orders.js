@@ -18,19 +18,21 @@ const { webUrl, minOrderAmount } = require('../config/env');
 const states = require('../utils/nigeriaStates');
 const HttpError = require('../utils/httpError');
 const { checkoutLimiter } = require('../middleware/rateLimit');
+const fields = require('../utils/fields');
+const { assertCodMessageLimit } = require('../services/messageLimits');
 
 router.use(protect);
 
 const checkoutSchema = z.object({
   address: z.object({
-    fullName: z.string().trim().min(2, 'Enter the receiver\'s name'),
+    fullName: fields.name('Enter the receiver\'s name'),
     phone: z.string().trim().regex(/^(\+234|0)\d{10}$/, 'Enter a valid Nigerian phone number'),
-    street: z.string().trim().min(5, 'Enter the street address'),
-    city: z.string().trim().min(2, 'Enter your city'),
+    street: fields.text(5, 200, 'Enter the street address'),
+    city: fields.text(2, 80, 'Enter your city'),
     state: z.enum(states, { message: 'Choose your state' }),
-    landmark: z.string().trim().optional(),
+    landmark: z.string().trim().max(150, 'Keep the landmark under 150 characters').optional(),
   }),
-  email: z.string().trim().toLowerCase().email('Enter a valid email').optional(),
+  email: fields.email.optional(),
   paymentMethod: z.enum(['online', 'cod'], { message: 'Choose how you want to pay' }).default('online'),
   // Needed when the cart has 18+ items: the buyer says they are 18 or older.
   ageConfirmed: z.boolean().optional(),
@@ -73,10 +75,11 @@ const view = async (order) => {
       const flags = {
         // "I received my order" works once it has shipped. "Report a problem" works until the vendor's money is released.
         canConfirm: p.status === 'shipped' && !open,
-        canReport: ['shipped', 'delivered'].includes(p.status) && !open && !p.earning?.releasedAt,
+        canReport: ['shipped', 'delivered'].includes(p.status) && !open && p.dispute?.status !== 'refunded' && !p.earning?.releasedAt,
       };
       delete p.earning;
       delete p.codeAttempts;
+      delete p.refundRecordedAt;
       delete p.vendor;
       if (p.dispute) p.dispute = { status: p.dispute.status, reason: p.dispute.reason, openedAt: p.dispute.openedAt };
       if (p.status !== 'shipped') delete p.deliveryCode;
@@ -132,9 +135,10 @@ router.post('/checkout', checkoutLimiter, validate(checkoutSchema), async (req, 
     if (total > codMaxAmount) {
       throw new HttpError(400, `Pay on delivery is available for orders up to ₦${codMaxAmount.toLocaleString('en-NG')}. Please pay online for this order`);
     }
-    if ((await Order.countDocuments({ user: req.user._id, paymentStatus: 'cod' })) >= MAX_OPEN_COD_ORDERS) {
+    if ((await Order.countDocuments({ user: req.user._id, paymentStatus: 'cod', cancelledAt: null })) >= MAX_OPEN_COD_ORDERS) {
       throw new HttpError(409, 'You have pay-on-delivery orders still waiting to be delivered. Please wait for them, or pay online for this one');
     }
+    await assertCodMessageLimit({ user: req.user, phone: address.phone, email: req.body.email });
   }
 
   const order = await Order.create({

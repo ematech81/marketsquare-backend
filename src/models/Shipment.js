@@ -40,6 +40,8 @@ const shipmentSchema = new mongoose.Schema(
     deliveryCode: { type: String },
     codeAttempts: { type: Number, default: 0 },
     deliveredBy: { type: String, enum: ['code', 'customer', 'admin'] },
+    // Set once this package has been added to the order's refund, so it is never counted twice.
+    refundRecordedAt: Date,
     // What the vendor earns from this shipment, and when it can be paid out.
     earning: {
       gross: Number,
@@ -63,6 +65,15 @@ const shipmentSchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+
+// The delivery code proves the goods reached the customer, so sending a shipment as JSON (for example back to a vendor)
+// must never include it. The customer's and admin's order pages read it with toObject().
+shipmentSchema.set('toJSON', {
+  transform: (doc, ret) => {
+    delete ret.deliveryCode;
+    return ret;
+  },
+});
 
 // One shipment per seller per order, so a retried payment can never create a second one.
 shipmentSchema.index({ order: 1, vendor: 1 }, { unique: true });

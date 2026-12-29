@@ -6,6 +6,7 @@ const validate = require('../middleware/validate');
 const { protect } = require('../middleware/auth');
 const { readCart, sameOptions } = require('../services/cart');
 const HttpError = require('../utils/httpError');
+const { isSelling } = require('../services/sellers');
 
 router.use(protect);
 
@@ -22,7 +23,7 @@ const addSchema = z.object({
 router.post('/items', validate(addSchema), async (req, res) => {
   const { productId, quantity, options } = req.body;
   const product = await Product.findOne({ _id: productId, status: 'active' });
-  if (!product) throw new HttpError(404, 'This product is no longer available');
+  if (!product || !(await isSelling(product.vendor))) throw new HttpError(404, 'This product is no longer available');
 
   // The buyer must pick one valid value for every option the product has.
   for (const variant of product.variants) {
@@ -51,7 +52,7 @@ router.patch('/items/:itemId', validate(z.object({ quantity: z.number().int().mi
   if (!item) throw new HttpError(404, 'That item is not in your cart');
 
   const product = await Product.findById(item.product);
-  if (!product || product.status !== 'active') throw new HttpError(404, 'This product is no longer available');
+  if (!product || product.status !== 'active' || !(await isSelling(product.vendor))) throw new HttpError(404, 'This product is no longer available');
   if (req.body.quantity > product.stock) throw new HttpError(409, `Only ${product.stock} left in stock`);
 
   item.quantity = req.body.quantity;

@@ -10,6 +10,7 @@ const wallet = require('../services/wallet');
 const { resolveDispute } = require('../services/disputes');
 const { cancelOrder } = require('../services/cancellation');
 const { notifyUser } = require('../services/notifications');
+const { recordShipmentRefund, announceRefundDue } = require('../services/refunds');
 
 router.use(protect, requireRole('admin'));
 
@@ -112,6 +113,7 @@ router.post('/orders/:orderNumber/refund', validate(z.object({ note: z.string().
     { new: true }
   );
   if (!done) throw new HttpError(409, 'There is no refund waiting on this order');
+  await Order.updateOne({ _id: order._id }, { $inc: { 'refund.refunded': done.refund.amount } });
   notifyUser(order.user, {
     type: 'refund_sent',
     title: 'Refund sent',
@@ -158,9 +160,9 @@ router.post('/shipments/:id/reverse-credit', async (req, res) => {
   if (!shipment) throw new HttpError(404, 'Shipment not found');
   if (shipment.status !== 'delivered') throw new HttpError(409, 'Only a delivered shipment has a credit to take back');
   const net = await wallet.reverseCredit(shipment);
-  shipment.refundedAt = new Date();
-  await shipment.save();
-  res.json({ takenBack: net });
+  const refundDue = await recordShipmentRefund(shipment);
+  if (refundDue > 0) announceRefundDue(await Order.findById(shipment.order), refundDue, 'you took a vendor credit back');
+  res.json({ takenBack: net, refundDue });
 });
 
 module.exports = router;

@@ -7,8 +7,9 @@ const HttpError = require('../utils/httpError');
 const { findOrCreateCategory } = require('../services/categories');
 const { notifyAdmins } = require('../services/notifications');
 const { categoryLimiter } = require('../middleware/rateLimit');
+const fields = require('../utils/fields');
 
-const text = (label) => z.string().trim().min(2, `Enter ${label}`);
+const text = (label, max = 80) => fields.text(2, max, `Enter ${label}`);
 
 // Each ID has its own shape. A NIN is exactly 11 digits. The others differ in length, so they only need to
 // look like an ID: 6 to 20 letters and numbers.
@@ -21,18 +22,18 @@ const checkId = (v, ctx) => {
 };
 
 const applySchema = z.object({
-  businessName: text('your business name'),
+  businessName: fields.name('Enter your business name'),
   category: text('a category'),
   state: text('your state'),
   city: text('your city'),
   phone: z.string().trim().regex(/^(\+234|0)\d{10}$/, 'Enter a valid Nigerian phone number'),
-  rcNumber: z.string().trim().optional(),
+  rcNumber: z.string().trim().max(30).optional(),
   idType: z.enum(['nin', 'drivers_license', 'passport', 'voters_card'], { message: 'Choose an ID type' }),
   idNumber: z.string().transform((x) => x.replace(/\s+/g, '')).pipe(text('your ID number')),
   bank: z.object({
     bankName: text('your bank name'),
     accountNumber: z.string().trim().regex(/^\d{10}$/, 'Account number must be 10 digits'),
-    accountName: text('your account name'),
+    accountName: text('your account name', 100),
   }),
 }).superRefine(checkId);
 

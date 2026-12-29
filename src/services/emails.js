@@ -116,7 +116,7 @@ function passwordReset(user, link) {
   return sendMail({ to: user.email, subject, text, html });
 }
 
-module.exports = { orderReceived, newOrderAlert, shipmentUpdate, vendorDecision, passwordReset };
+module.exports = { esc, orderReceived, newOrderAlert, shipmentUpdate, vendorDecision, passwordReset };
 
 // ---------- Vendor-facing emails ----------
 

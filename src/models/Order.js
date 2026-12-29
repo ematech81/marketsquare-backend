@@ -64,7 +64,10 @@ const orderSchema = new mongoose.Schema(
     // Money owed back to the customer after a paid online order was cancelled. Refunded by hand from KoraPay.
     refund: {
       status: { type: String, enum: ['due', 'done'] },
+      // What is owed now (or, once done, what was last sent).
       amount: Number,
+      // Everything sent back so far. An order can be refunded one package at a time.
+      refunded: Number,
       dueAt: Date,
       doneAt: Date,
       note: String,

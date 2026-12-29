@@ -3,6 +3,8 @@ const Order = require('../models/Order');
 const Vendor = require('../models/Vendor');
 const HttpError = require('../utils/httpError');
 const wallet = require('./wallet');
+const { recordShipmentRefund, announceRefundDue } = require('./refunds');
+const { settleCodOrder } = require('./orders');
 const { notifyUser, notifyAdmins } = require('./notifications');
 
 // A customer reports a problem with a shipment ("it never came", "it is not what I ordered").
@@ -15,12 +17,13 @@ async function openDispute(shipment, reason) {
     throw new HttpError(409, 'You can report a problem once your order has shipped');
   }
   if (shipment.dispute?.status === 'open') throw new HttpError(409, 'You already reported a problem with this order. Square Market is looking into it');
+  if (shipment.dispute?.status === 'refunded') throw new HttpError(409, 'This package has already been refunded');
   if (shipment.earning?.releasedAt) {
     throw new HttpError(409, 'The protection period for this order is over. Please contact Square Market support');
   }
 
   const opened = await Shipment.findOneAndUpdate(
-    { _id: shipment._id, 'dispute.status': { $ne: 'open' }, 'earning.releasedAt': { $exists: false } },
+    { _id: shipment._id, 'dispute.status': { $nin: ['open', 'refunded'] }, 'earning.releasedAt': { $exists: false } },
     { $set: { dispute: { status: 'open', reason: text, openedAt: new Date() } } },
     { new: true }
   );
@@ -47,17 +50,37 @@ async function resolveDispute(shipment, resolution, note) {
   if (!['release', 'refund'].includes(resolution)) throw new HttpError(400, 'resolution: Choose release or refund');
 
   const status = resolution === 'release' ? 'released' : 'refunded';
-  await Shipment.updateOne({ _id: shipment._id }, { $set: { 'dispute.status': status, 'dispute.resolvedAt': new Date(), 'dispute.note': String(note ?? '').slice(0, 300) } });
+  // Only one decision can win, even if the button is pressed twice.
+  const decided = await Shipment.findOneAndUpdate(
+    { _id: shipment._id, 'dispute.status': 'open' },
+    { $set: { 'dispute.status': status, 'dispute.resolvedAt': new Date(), 'dispute.note': String(note ?? '').slice(0, 300) } },
+    { new: true }
+  );
+  if (!decided) throw new HttpError(409, 'There is no open problem on this shipment');
+  shipment = decided;
 
   let takenBack = 0;
+  let refundDue = 0;
   if (resolution === 'release') {
     // Nothing more to wait for: the earnings go to the vendor now.
     if (shipment.earning?.net !== undefined) {
       await Shipment.updateOne({ _id: shipment._id }, { $set: { 'earning.releaseAt': new Date() } });
       await wallet.releaseOne(shipment._id);
     }
-  } else if (shipment.earning?.net !== undefined) {
-    takenBack = await wallet.reverseCredit(shipment);
+  } else {
+    // A package still on its way is closed, so it can never be marked delivered and pay the vendor afterwards.
+    // Its stock is not put back: the goods have left and may not return.
+    if (shipment.status === 'shipped') {
+      await Shipment.updateOne({ _id: shipment._id, status: 'shipped' }, { $set: { status: 'cancelled' }, $push: { timeline: { status: 'cancelled', at: new Date() } } });
+      shipment.status = 'cancelled';
+    }
+    if (shipment.earning?.net !== undefined) takenBack = await wallet.reverseCredit(shipment);
+    refundDue = await recordShipmentRefund(shipment);
+    if (refundDue > 0) {
+      const paid = await Order.findById(shipment.order).select('orderNumber');
+      announceRefundDue(paid, refundDue, 'you upheld a customer problem');
+    }
+    await settleCodOrder(shipment.order);
   }
 
   const order = await Order.findById(shipment.order).select('orderNumber user');
@@ -73,10 +96,15 @@ async function resolveDispute(shipment, resolution, note) {
   notifyUser(order?.user, {
     type: 'dispute_resolved',
     title: 'Your problem report was reviewed',
-    body: resolution === 'refund' ? `Order ${order?.orderNumber}: we will refund you.` : `Order ${order?.orderNumber}: we reviewed it and the order stands.`,
+    body:
+      resolution !== 'refund'
+        ? `Order ${order?.orderNumber}: we reviewed it and the order stands.`
+        : refundDue > 0
+          ? `Order ${order?.orderNumber}: we will refund you.`
+          : `Order ${order?.orderNumber}: that package is closed and you have nothing to pay for it.`,
     link: `/orders/${order?.orderNumber}`,
   });
-  return { status, takenBack };
+  return { status, takenBack, refundDue };
 }
 
 module.exports = { openDispute, resolveDispute };

@@ -8,13 +8,14 @@ const sameOptions = (a, b) =>
 async function readCart(userId) {
   const cart = await Cart.findOne({ user: userId }).populate({
     path: 'items.product',
-    populate: { path: 'vendor', select: 'businessName' },
+    populate: { path: 'vendor', select: 'businessName status' },
   });
 
   const lines = [];
   for (const item of cart?.items ?? []) {
     const p = item.product;
     if (!p || p.status !== 'active') continue;
+    if (p.vendor && p.vendor.status !== 'approved') continue;
     lines.push({
       id: item._id,
       product: {

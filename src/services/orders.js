@@ -14,7 +14,7 @@ async function markOrderPaid(order, paidAmount) {
   // KoraPay says it was paid, but not the amount we asked for. Don't ship; flag it for a person.
   if (Number(paidAmount) !== order.total) {
     const flagged = await Order.findOneAndUpdate(
-      { _id: order._id, paymentStatus: 'pending' },
+      { _id: order._id, paymentStatus: { $in: ['pending', 'failed'] } },
       {
         paymentStatus: 'mismatch',
         paidAmount: Number(paidAmount),
@@ -25,9 +25,16 @@ async function markOrderPaid(order, paidAmount) {
     return { order: flagged ?? order, alreadyProcessed: !flagged, mismatch: true };
   }
 
+  // 'failed' counts too: if KoraPay later says the money arrived, the order must not be lost.
+  const late = order.paymentStatus === 'failed';
   const claimed = await Order.findOneAndUpdate(
-    { _id: order._id, paymentStatus: 'pending' },
-    { paymentStatus: 'paid', paidAt: now, paidAmount: Number(paidAmount) },
+    { _id: order._id, paymentStatus: { $in: ['pending', 'failed'] } },
+    {
+      paymentStatus: 'paid',
+      paidAt: now,
+      paidAmount: Number(paidAmount),
+      ...(late ? { hiddenByCustomer: false, needsAttention: 'Paid after the payment was marked failed. Check it before shipping.' } : {}),
+    },
     { new: true }
   );
   if (!claimed) return { order, alreadyProcessed: true };
@@ -49,7 +56,7 @@ async function fulfilOrder(claimed, now = new Date()) {
     if (res.modifiedCount === 0) shortages.push(line.title);
   }
   if (shortages.length > 0) {
-    claimed.needsAttention = `Not enough stock for: ${shortages.join(', ')}`;
+    claimed.needsAttention = [claimed.needsAttention, `Not enough stock for: ${shortages.join(', ')}`].filter(Boolean).join(' ');
     await claimed.save();
   }
 
@@ -117,6 +124,11 @@ async function settleCodOrder(orderId) {
 
   const shipments = await Shipment.find({ order: order._id });
   const live = shipments.filter((s) => s.status !== 'cancelled');
+  // Every package was cancelled: the order is cancelled too, and no cash will ever be collected.
+  if (live.length === 0 && shipments.length > 0) {
+    await Order.updateOne({ _id: order._id, paymentStatus: 'cod', cancelledAt: null }, { cancelledAt: new Date(), cancelReason: 'All items were cancelled' });
+    return null;
+  }
   if (live.length === 0 || !live.every((s) => s.status === 'delivered')) return null;
 
   const collected = live.reduce((sum, s) => sum + s.deliveryFee + s.items.reduce((n, i) => n + i.price * i.quantity, 0), 0);

@@ -10,13 +10,14 @@ async function protect(req, res, next) {
 
   let payload;
   try {
-    payload = jwt.verify(token, jwtSecret);
+    payload = jwt.verify(token, jwtSecret, { algorithms: ['HS256'] });
   } catch {
     throw new HttpError(401, 'Your session has expired. Please sign in again');
   }
 
   const user = await User.findById(payload.sub);
   if (!user) throw new HttpError(401, 'Account not found');
+  if ((payload.v ?? 0) !== (user.sessionVersion ?? 0)) throw new HttpError(401, 'Your session has expired. Please sign in again');
   if (user.status === 'suspended') throw new HttpError(403, 'This account is suspended');
 
   req.user = user;
