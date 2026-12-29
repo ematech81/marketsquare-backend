@@ -74,10 +74,15 @@ const orderSchema = new mongoose.Schema(
     },
     // The customer removed this (cancelled) order from their list. Square Market keeps the record.
     hiddenByCustomer: { type: Boolean, default: false },
+    // True while the items are set aside for this order and have not been paid for (or, pay on delivery, not yet placed).
+    stockHeld: { type: Boolean, default: false },
     // Set when payment succeeded but something needs a person to look at it (stock ran out, amount differed).
     needsAttention: { type: String },
   },
   { timestamps: true }
 );
+
+// Finding payments that are still waiting.
+orderSchema.index({ paymentStatus: 1, createdAt: 1 });
 
 module.exports = mongoose.model('Order', orderSchema);

@@ -5,6 +5,7 @@ const HttpError = require('../utils/httpError');
 const wallet = require('./wallet');
 const { recordShipmentRefund, announceRefundDue } = require('./refunds');
 const { settleCodOrder } = require('./orders');
+const { atomically } = require('../utils/atomic');
 const { notifyUser, notifyAdmins } = require('./notifications');
 
 // A customer reports a problem with a shipment ("it never came", "it is not what I ordered").
@@ -45,7 +46,10 @@ async function openDispute(shipment, reason) {
 
 // The admin decides: 'release' (the vendor did nothing wrong, pay them) or 'refund' (take the vendor's earnings back,
 // and refund the customer from the KoraPay dashboard).
-async function resolveDispute(shipment, resolution, note) {
+// The decision, the package, the vendor's money and the refund change together.
+const resolveDispute = (shipment, resolution, note) => atomically(() => decide(shipment, resolution, note));
+
+async function decide(shipment, resolution, note) {
   if (shipment.dispute?.status !== 'open') throw new HttpError(409, 'There is no open problem on this shipment');
   if (!['release', 'refund'].includes(resolution)) throw new HttpError(400, 'resolution: Choose release or refund');
 

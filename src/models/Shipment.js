@@ -77,5 +77,7 @@ shipmentSchema.set('toJSON', {
 
 // One shipment per seller per order, so a retried payment can never create a second one.
 shipmentSchema.index({ order: 1, vendor: 1 }, { unique: true });
+// A vendor's own order list.
+shipmentSchema.index({ vendor: 1, createdAt: -1 });
 
 module.exports = mongoose.model('Shipment', shipmentSchema);

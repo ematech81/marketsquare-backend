@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const crypto = require('crypto');
 const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
-const { MongoMemoryServer } = require('mongodb-memory-server');
+const { MongoMemoryReplSet } = require('mongodb-memory-server');
 
 process.env.JWT_SECRET = 'test-secret';
 
@@ -38,8 +38,10 @@ const body = (extra = {}) => ({
 });
 
 before(async () => {
-  mongod = await MongoMemoryServer.create({ instance: { launchTimeout: 120000 } });
+  mongod = await MongoMemoryReplSet.create({ replSet: { count: 1 }, instanceOpts: [{ launchTimeout: 120000 }] });
   await mongoose.connect(mongod.getUri());
+  // Indexes are built before anything is written: building them during writes crashes the test database on some machines.
+  await Promise.all(Object.values(mongoose.models).map((m) => m.init()));
   server = app.listen(0);
   base = `http://localhost:${server.address().port}/api`;
   await User.create({ name: 'Admin', email: 'admin@example.com', phone: '08000000000', passwordHash: await bcrypt.hash('adminpass123', 4), role: 'admin' });

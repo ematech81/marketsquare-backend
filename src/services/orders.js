@@ -4,61 +4,80 @@ const Shipment = require('../models/Shipment');
 const Cart = require('../models/Cart');
 const User = require('../models/User');
 const notify = require('./notify');
+const { releaseHold } = require('./stock');
+const { atomically, afterCommit } = require('../utils/atomic');
 
 // Turns a pending order into a paid one. Safe to call any number of times for the same order
 // (webhook retries, the customer's return page, a manual verify): only the first call that finds the
 // order still pending does the work; every later call returns { alreadyProcessed: true }.
-async function markOrderPaid(order, paidAmount) {
+async function markOrderPaid(order, paidAmount, currency) {
   const now = new Date();
 
   // KoraPay says it was paid, but not the amount we asked for. Don't ship; flag it for a person.
-  if (Number(paidAmount) !== order.total) {
-    const flagged = await Order.findOneAndUpdate(
-      { _id: order._id, paymentStatus: { $in: ['pending', 'failed'] } },
-      {
-        paymentStatus: 'mismatch',
-        paidAmount: Number(paidAmount),
-        needsAttention: `Paid ${paidAmount} but the order total is ${order.total}`,
-      },
-      { new: true }
-    );
+  const wrongCurrency = Boolean(currency) && currency !== order.currency;
+  if (Number(paidAmount) !== order.total || wrongCurrency) {
+    const flagged = await atomically(async () => {
+      const found = await Order.findOneAndUpdate(
+        { _id: order._id, paymentStatus: { $in: ['pending', 'failed'] } },
+        {
+          paymentStatus: 'mismatch',
+          paidAmount: Number(paidAmount),
+          needsAttention: wrongCurrency
+            ? `Paid in ${currency} but the order is in ${order.currency}`
+            : `Paid ${paidAmount} but the order total is ${order.total}`,
+        },
+        { new: true }
+      );
+      // Nothing will be shipped automatically, so the items go back on sale.
+      if (found) await releaseHold(order._id);
+      return found;
+    });
     return { order: flagged ?? order, alreadyProcessed: !flagged, mismatch: true };
   }
 
   // 'failed' counts too: if KoraPay later says the money arrived, the order must not be lost.
   const late = order.paymentStatus === 'failed';
-  const claimed = await Order.findOneAndUpdate(
-    { _id: order._id, paymentStatus: { $in: ['pending', 'failed'] } },
-    {
-      paymentStatus: 'paid',
-      paidAt: now,
-      paidAmount: Number(paidAmount),
-      ...(late ? { hiddenByCustomer: false, needsAttention: 'Paid after the payment was marked failed. Check it before shipping.' } : {}),
-    },
-    { new: true }
-  );
-  if (!claimed) return { order, alreadyProcessed: true };
+  // Marking it paid and creating its packages happen together, so a crash cannot leave a paid order with nothing to ship.
+  return atomically(async () => {
+    const claimed = await Order.findOneAndUpdate(
+      { _id: order._id, paymentStatus: { $in: ['pending', 'failed'] } },
+      {
+        paymentStatus: 'paid',
+        paidAt: now,
+        paidAmount: Number(paidAmount),
+        ...(late ? { hiddenByCustomer: false, needsAttention: 'Paid after the payment was marked failed. Check it before shipping.' } : {}),
+      },
+      { new: true }
+    );
+    if (!claimed) return { order, alreadyProcessed: true };
 
-  await fulfilOrder(claimed, now);
-
-  return { order: claimed, alreadyProcessed: false };
+    await fulfilOrder(claimed, now);
+    return { order: claimed, alreadyProcessed: false };
+  });
 }
 
 // What happens once an order is real, whether it was paid online or placed as pay-on-delivery:
 // take the stock, make one shipment per seller, empty those items from the cart and tell everyone.
 async function fulfilOrder(claimed, now = new Date()) {
-  // Take the stock. A product that sold out in the meantime is flagged, not silently oversold.
+  // The stock was normally set aside at checkout. If that hold ran out before the money arrived, take it now; a product
+  // that sold out in the meantime is flagged, not silently oversold.
   const shortages = [];
   const taken = new Map();
   for (const [i, line] of claimed.items.entries()) {
+    if (claimed.stockHeld) {
+      taken.set(i, true);
+      continue;
+    }
     const res = await Product.updateOne({ _id: line.product, stock: { $gte: line.quantity } }, { $inc: { stock: -line.quantity } });
     taken.set(i, res.modifiedCount > 0);
     if (res.modifiedCount === 0) shortages.push(line.title);
   }
   if (shortages.length > 0) {
     claimed.needsAttention = [claimed.needsAttention, `Not enough stock for: ${shortages.join(', ')}`].filter(Boolean).join(' ');
-    await claimed.save();
   }
+  // The items now belong to the shipments below.
+  claimed.stockHeld = false;
+  await claimed.save();
 
   // One shipment per seller.
   const byVendor = new Map();
@@ -100,13 +119,12 @@ async function fulfilOrder(claimed, now = new Date()) {
   await Cart.updateOne({ user: claimed.user }, { $pull: { items: { product: { $in: claimed.items.map((l) => l.product) } } } });
 
   // Emails go out in the background so the webhook can answer quickly. A mail problem never undoes the order.
-  User.findById(claimed.user)
-    .then((user) => {
-      if (!user) return;
-      if (claimed.paymentMethod === 'cod') notify.orderPlacedCod(claimed, user);
-      else notify.orderPaid(claimed, user);
-    })
-    .catch((err) => console.error('Order email failed:', err.message));
+  afterCommit(async () => {
+    const user = await User.findById(claimed.user);
+    if (!user) return;
+    if (claimed.paymentMethod === 'cod') notify.orderPlacedCod(claimed, user);
+    else notify.orderPaid(claimed, user);
+  });
 }
 
 // A pay-on-delivery order is real the moment it is placed: nothing is paid yet, but the items are reserved,

@@ -53,7 +53,7 @@ router.post('/korapay', async (req, res) => {
       });
       return res.status(200).json({ ok: true });
     }
-    await markOrderPaid(order, data.amount);
+    await markOrderPaid(order, data.amount, data.currency);
   }
 
   res.status(200).json({ ok: true });

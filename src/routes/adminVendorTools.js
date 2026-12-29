@@ -11,6 +11,7 @@ const HttpError = require('../utils/httpError');
 const emails = require('../services/emails');
 const { notifyUser } = require('../services/notifications');
 const { getStoreSettings, saveStoreSettings } = require('../services/storeSettings');
+const { atomically } = require('../utils/atomic');
 
 router.use(protect, requireRole('admin'));
 
@@ -134,19 +135,22 @@ router.patch('/payouts/:id', validate(payoutSchema), async (req, res) => {
   if (status === 'rejected' && !reason) throw new HttpError(400, 'reason: Tell the vendor why');
 
   // Only a request that is still waiting can be decided, and only once.
-  const payout = await PayoutRequest.findOneAndUpdate(
-    { _id: req.params.id, status: 'requested' },
-    status === 'paid'
-      ? { status, paidAt: new Date(), reference }
-      : { status, rejectionReason: reason },
-    { new: true }
-  );
-  if (!payout) throw new HttpError(409, 'This payout was already decided, or does not exist');
-
-  if (status === 'rejected') {
-    await Vendor.updateOne({ _id: payout.vendor }, { $inc: { walletBalance: payout.amount } });
-    await WalletTransaction.create({ vendor: payout.vendor, type: 'payout_reversal', amount: payout.amount, payout: payout._id, note: reason });
-  }
+  // The decision and the money going back to the wallet are saved together.
+  const payout = await atomically(async () => {
+    const decided = await PayoutRequest.findOneAndUpdate(
+      { _id: req.params.id, status: 'requested' },
+      status === 'paid'
+        ? { status, paidAt: new Date(), reference }
+        : { status, rejectionReason: reason },
+      { new: true }
+    );
+    if (!decided) throw new HttpError(409, 'This payout was already decided, or does not exist');
+    if (status === 'rejected') {
+      await Vendor.updateOne({ _id: decided.vendor }, { $inc: { walletBalance: decided.amount } });
+      await WalletTransaction.create({ vendor: decided.vendor, type: 'payout_reversal', amount: decided.amount, payout: decided._id, note: reason });
+    }
+    return decided;
+  });
 
   const vendor = await Vendor.findById(payout.vendor);
   const owner = vendor && (await User.findById(vendor.user));

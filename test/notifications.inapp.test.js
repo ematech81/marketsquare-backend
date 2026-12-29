@@ -2,7 +2,7 @@ const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
-const { MongoMemoryServer } = require('mongodb-memory-server');
+const { MongoMemoryReplSet } = require('mongodb-memory-server');
 
 process.env.JWT_SECRET = 'test-secret';
 
@@ -38,7 +38,7 @@ const address = { fullName: 'Ada Obi', phone: '+2348031234567', street: '12 Alle
 const titles = async (token) => (await call('GET', '/notifications', { token })).data.notifications.map((n) => n.title);
 
 before(async () => {
-  mongod = await MongoMemoryServer.create({ instance: { launchTimeout: 120000 } });
+  mongod = await MongoMemoryReplSet.create({ replSet: { count: 1 }, instanceOpts: [{ launchTimeout: 120000 }] });
   await mongoose.connect(mongod.getUri());
   await Promise.all(Object.values(mongoose.models).map((m) => m.init()));
   server = app.listen(0);

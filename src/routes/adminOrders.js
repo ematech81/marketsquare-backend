@@ -11,6 +11,8 @@ const { resolveDispute } = require('../services/disputes');
 const { cancelOrder } = require('../services/cancellation');
 const { notifyUser } = require('../services/notifications');
 const { recordShipmentRefund, announceRefundDue } = require('../services/refunds');
+const { atomically } = require('../utils/atomic');
+const { PAGE_SIZE, pageOf, pagesFor } = require('../utils/paging');
 
 router.use(protect, requireRole('admin'));
 
@@ -51,16 +53,20 @@ const summary = (order, shipments) => ({
 // filter: open (still being worked on), attention, done, all
 router.get('/orders', async (req, res) => {
   const filter = String(req.query.filter ?? 'open');
+  // Every order is looked at, so the counts stay right however many there are; only one page is sent.
   const orders = await Order.find({ paymentStatus: { $in: ['paid', 'mismatch', 'pending', 'cod', 'cancelled'] } })
+    .select('orderNumber user total createdAt items.quantity paymentStatus paymentMethod needsAttention refund.status')
     .populate('user', 'name')
     .sort({ createdAt: -1 })
-    .limit(300);
-  const shipments = await Shipment.find({ order: { $in: orders.map((o) => o._id) } }).select('order status dispute');
+    .lean();
+  const shipments = await Shipment.find({ order: { $in: orders.map((o) => o._id) } }).select('order status dispute.status').lean();
+  const byOrder = new Map();
+  for (const s of shipments) {
+    if (!byOrder.has(String(s.order))) byOrder.set(String(s.order), []);
+    byOrder.get(String(s.order)).push(s);
+  }
 
-  const rows = orders.map((o) => {
-    const own = shipments.filter((s) => String(s.order) === String(o._id));
-    return summary(o, own);
-  });
+  const rows = orders.map((o) => summary(o, byOrder.get(String(o._id)) ?? []));
 
   const isOpen = (r) => ['New', 'Confirmed', 'Packed', 'Shipped', 'Partly shipped'].includes(r.status);
   const counts = {
@@ -75,7 +81,8 @@ router.get('/orders', async (req, res) => {
     if (filter === 'done') return r.status === 'Delivered' || r.status === 'Cancelled';
     return true;
   });
-  res.json({ orders: shown, counts });
+  const page = pageOf(req);
+  res.json({ orders: shown.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE), counts, page, pages: pagesFor(shown.length), total: shown.length });
 });
 
 router.get('/orders/:orderNumber', async (req, res) => {
@@ -107,13 +114,16 @@ router.post('/orders/:orderNumber/cancel', validate(z.object({ reason: z.string(
 router.post('/orders/:orderNumber/refund', validate(z.object({ note: z.string().trim().max(300).optional() })), async (req, res) => {
   const order = await Order.findOne({ orderNumber: req.params.orderNumber });
   if (!order) throw new HttpError(404, 'Order not found');
-  const done = await Order.findOneAndUpdate(
-    { _id: order._id, 'refund.status': 'due' },
-    { $set: { 'refund.status': 'done', 'refund.doneAt': new Date(), 'refund.note': req.body.note }, $unset: { needsAttention: 1 } },
-    { new: true }
-  );
+  const done = await atomically(async () => {
+    const sent = await Order.findOneAndUpdate(
+      { _id: order._id, 'refund.status': 'due' },
+      { $set: { 'refund.status': 'done', 'refund.doneAt': new Date(), 'refund.note': req.body.note }, $unset: { needsAttention: 1 } },
+      { new: true }
+    );
+    if (sent) await Order.updateOne({ _id: order._id }, { $inc: { 'refund.refunded': sent.refund.amount } });
+    return sent;
+  });
   if (!done) throw new HttpError(409, 'There is no refund waiting on this order');
-  await Order.updateOne({ _id: order._id }, { $inc: { 'refund.refunded': done.refund.amount } });
   notifyUser(order.user, {
     type: 'refund_sent',
     title: 'Refund sent',
@@ -159,8 +169,10 @@ router.post('/shipments/:id/reverse-credit', async (req, res) => {
   const shipment = await Shipment.findById(req.params.id);
   if (!shipment) throw new HttpError(404, 'Shipment not found');
   if (shipment.status !== 'delivered') throw new HttpError(409, 'Only a delivered shipment has a credit to take back');
-  const net = await wallet.reverseCredit(shipment);
-  const refundDue = await recordShipmentRefund(shipment);
+  const { net, refundDue } = await atomically(async () => ({
+    net: await wallet.reverseCredit(shipment),
+    refundDue: await recordShipmentRefund(shipment),
+  }));
   if (refundDue > 0) announceRefundDue(await Order.findById(shipment.order), refundDue, 'you took a vendor credit back');
   res.json({ takenBack: net, refundDue });
 });

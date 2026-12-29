@@ -10,6 +10,7 @@ const { protect } = require('../middleware/auth');
 const { requireVendor } = require('../middleware/vendor');
 const HttpError = require('../utils/httpError');
 const { getStoreSettings } = require('../services/storeSettings');
+const { atomically } = require('../utils/atomic');
 const { releaseDueEarnings } = require('../services/wallet');
 const { sendMail } = require('../services/mailer');
 const { esc } = require('../services/emails');
@@ -83,25 +84,21 @@ router.post('/payouts', validate(z.object({ amount: z.number().int('Enter a whol
   const settings = await getStoreSettings();
   if (amount < settings.minPayoutAmount) throw new HttpError(400, `The smallest payout is ${naira(settings.minPayoutAmount)}`);
 
-  const vendor = await Vendor.findOneAndUpdate(
-    { _id: req.vendor._id, walletBalance: { $gte: amount } },
-    { $inc: { walletBalance: -amount } },
-    { new: true }
-  );
-  if (!vendor) throw new HttpError(409, 'You do not have that much available in your wallet');
-
-  let payout;
-  try {
-    payout = await PayoutRequest.create({
-      vendor: vendor._id,
+  const { vendor, payout } = await atomically(async () => {
+    const debited = await Vendor.findOneAndUpdate(
+      { _id: req.vendor._id, walletBalance: { $gte: amount } },
+      { $inc: { walletBalance: -amount } },
+      { new: true }
+    );
+    if (!debited) throw new HttpError(409, 'You do not have that much available in your wallet');
+    const request = await PayoutRequest.create({
+      vendor: debited._id,
       amount,
-      bank: { bankName: vendor.bank.bankName, accountNumber: vendor.bank.accountNumber, accountName: vendor.bank.accountName },
+      bank: { bankName: debited.bank.bankName, accountNumber: debited.bank.accountNumber, accountName: debited.bank.accountName },
     });
-    await WalletTransaction.create({ vendor: vendor._id, type: 'payout', amount: -amount, payout: payout._id });
-  } catch (err) {
-    await Vendor.updateOne({ _id: vendor._id }, { $inc: { walletBalance: amount } });
-    throw err;
-  }
+    await WalletTransaction.create({ vendor: debited._id, type: 'payout', amount: -amount, payout: request._id });
+    return { vendor: debited, payout: request };
+  });
 
   sendMail({
     to: process.env.ADMIN_ALERT_EMAIL,

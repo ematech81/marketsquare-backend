@@ -9,6 +9,7 @@ const { moveShipment, MAX_CODE_TRIES } = require('../services/shipments');
 const { grossOf } = require('../services/wallet');
 const Order = require('../models/Order');
 const { notifyAdmins } = require('../services/notifications');
+const { PAGE_SIZE, pageOf, pagesFor } = require('../utils/paging');
 
 router.use(protect, requireVendor);
 
@@ -38,14 +39,20 @@ const row = (s) => ({
 // The vendor's own shipments. A vendor never sees another vendor's orders.
 router.get('/orders', async (req, res) => {
   const filter = String(req.query.filter ?? 'open');
-  const all = await Shipment.find({ vendor: req.vendor._id }).populate('order', 'orderNumber address').sort({ createdAt: -1 }).limit(300);
-
-  const counts = {
-    open: all.filter((s) => OPEN.includes(s.status)).length,
-    toConfirm: all.filter((s) => s.status === 'placed').length,
-  };
-  const shown = all.filter((s) => (filter === 'open' ? OPEN.includes(s.status) : filter === 'done' ? !OPEN.includes(s.status) : true));
-  res.json({ shipments: shown.map(row), counts });
+  const mine = { vendor: req.vendor._id };
+  const wanted = filter === 'open' ? { ...mine, status: { $in: OPEN } } : filter === 'done' ? { ...mine, status: { $nin: OPEN } } : mine;
+  const page = pageOf(req);
+  const [shown, total, open, toConfirm] = await Promise.all([
+    Shipment.find(wanted)
+      .populate('order', 'orderNumber address')
+      .sort({ createdAt: -1 })
+      .skip((page - 1) * PAGE_SIZE)
+      .limit(PAGE_SIZE),
+    Shipment.countDocuments(wanted),
+    Shipment.countDocuments({ ...mine, status: { $in: OPEN } }),
+    Shipment.countDocuments({ ...mine, status: 'placed' }),
+  ]);
+  res.json({ shipments: shown.map(row), counts: { open, toConfirm }, page, pages: pagesFor(total), total });
 });
 
 const statusSchema = z.object({

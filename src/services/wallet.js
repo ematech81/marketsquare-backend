@@ -4,8 +4,8 @@ const WalletTransaction = require('../models/WalletTransaction');
 const HttpError = require('../utils/httpError');
 const { getStoreSettings } = require('./storeSettings');
 const { notifyUser } = require('./notifications');
+const { atomically, afterCommit } = require('../utils/atomic');
 
-const isDuplicate = (err) => err && err.code === 11000;
 const DAY = 86400000;
 // A vendor's first deliveries wait a little longer, while they have no track record (Etsy does the same for new shops).
 const NEW_VENDOR_DELIVERIES = 3;
@@ -24,7 +24,9 @@ function grossOf(shipment) {
 //      and they can ask for a payout. If the customer reported a problem, it stays put until the admin decides.
 //
 // creditForDelivery does step 2 and is safe to call twice: the unique index lets only the first credit through.
-async function creditForDelivery(shipment) {
+const creditForDelivery = (shipment) => atomically(() => credit(shipment));
+
+async function credit(shipment) {
   if (!shipment.vendor) return null; // the store's own products have no vendor wallet
   const vendor = await Vendor.findById(shipment.vendor);
   if (!vendor) return null;
@@ -45,12 +47,7 @@ async function creditForDelivery(shipment) {
   const now = new Date();
   const releaseAt = new Date(now.getTime() + holdDays * DAY);
 
-  try {
-    await WalletTransaction.create({ vendor: vendor._id, type: 'sale', amount: gross, shipment: shipment._id, note: `Sale, ${rate}% commission` });
-  } catch (err) {
-    if (isDuplicate(err)) return null; // already credited
-    throw err;
-  }
+  await WalletTransaction.create({ vendor: vendor._id, type: 'sale', amount: gross, shipment: shipment._id, note: `Sale, ${rate}% commission` });
   if (commission > 0) await WalletTransaction.create({ vendor: vendor._id, type: 'commission', amount: -commission, shipment: shipment._id });
   if (deliveryFee > 0) {
     await WalletTransaction.create({ vendor: vendor._id, type: 'delivery_fee', amount: deliveryFee, shipment: shipment._id, note: 'Delivery fee for an order you delivered' });
@@ -66,7 +63,9 @@ async function creditForDelivery(shipment) {
 }
 
 // Moves one shipment's earnings from pending to available. Claiming it first (releasedAt) makes this safe to run twice.
-async function releaseOne(shipmentId) {
+const releaseOne = (shipmentId) => atomically(() => release(shipmentId));
+
+async function release(shipmentId) {
   const claimed = await Shipment.findOneAndUpdate(
     {
       _id: shipmentId,
@@ -81,15 +80,15 @@ async function releaseOne(shipmentId) {
   if (!claimed) return null;
   const { net } = claimed.earning;
   await Vendor.updateOne({ _id: claimed.vendor }, { $inc: { pendingBalance: -net, walletBalance: net } });
-  await WalletTransaction.create({ vendor: claimed.vendor, type: 'release', amount: net, shipment: claimed._id, note: 'Available for payout' }).catch((err) => {
-    if (!isDuplicate(err)) throw err;
-  });
-  const owner = await Vendor.findById(claimed.vendor).select('user');
-  notifyUser(owner?.user, {
-    type: 'earnings_released',
-    title: 'Earnings available',
-    body: `₦${Number(net).toLocaleString('en-NG')} from an order is now available for payout.`,
-    link: '/wallet',
+  await WalletTransaction.create({ vendor: claimed.vendor, type: 'release', amount: net, shipment: claimed._id, note: 'Available for payout' });
+  afterCommit(async () => {
+    const owner = await Vendor.findById(claimed.vendor).select('user');
+    await notifyUser(owner?.user, {
+      type: 'earnings_released',
+      title: 'Earnings available',
+      body: `₦${Number(net).toLocaleString('en-NG')} from an order is now available for payout.`,
+      link: '/wallet',
+    });
   });
   return net;
 }
@@ -114,7 +113,9 @@ async function releaseDueEarnings({ vendorId } = {}) {
 
 // After a return or refund: take back what was credited for this shipment, once.
 // Money still waiting is taken from the pending balance; money already released from the available balance.
-async function reverseCredit(shipment) {
+const reverseCredit = (shipment) => atomically(() => reverse(shipment));
+
+async function reverse(shipment) {
   if (!shipment.vendor) throw new HttpError(400, 'This shipment has no vendor credit to take back');
   const sale = await WalletTransaction.findOne({ shipment: shipment._id, type: 'sale' });
   if (!sale) throw new HttpError(409, 'This shipment was never credited to the vendor');
@@ -124,12 +125,7 @@ async function reverseCredit(shipment) {
   const fresh = await Shipment.findById(shipment._id);
   const net = fresh.earning?.net ?? sale.amount;
 
-  try {
-    await WalletTransaction.create({ vendor: shipment.vendor, type: 'refund', amount: -net, shipment: shipment._id, note: 'Credit taken back after a refund' });
-  } catch (err) {
-    if (isDuplicate(err)) throw new HttpError(409, 'The credit for this shipment was already taken back');
-    throw err;
-  }
+  await WalletTransaction.create({ vendor: shipment.vendor, type: 'refund', amount: -net, shipment: shipment._id, note: 'Credit taken back after a refund' });
   // Claim it, so the release job can never pay it out afterwards.
   const before = await Shipment.findOneAndUpdate({ _id: shipment._id }, { $set: { 'earning.reversedAt': new Date() } }, { new: false });
   const alreadyReleased = Boolean(before?.earning?.releasedAt);

@@ -8,7 +8,10 @@ const validate = require('../middleware/validate');
 const { protect } = require('../middleware/auth');
 const { readCart } = require('../services/cart');
 const korapay = require('../services/korapay');
-const { markOrderPaid, placeCodOrder } = require('../services/orders');
+const { checkPayment, markPaymentFailed } = require('../services/payments');
+const { reserveStock, releaseHoldsOfUser } = require('../services/stock');
+const { atomically } = require('../utils/atomic');
+const { placeCodOrder } = require('../services/orders');
 const { moveShipment } = require('../services/shipments');
 const { openDispute } = require('../services/disputes');
 const { progressOf: orderProgress, LABEL } = require('../services/orderProgress');
@@ -53,6 +56,7 @@ const view = async (order) => {
   delete o.checkoutReference;
   delete o.deliveries;
   delete o.needsAttention;
+  delete o.stockHeld;
   o.items = o.items.map(({ vendor, ...line }) => line);
 
   const why = await whyNotCancellable(order);
@@ -94,6 +98,8 @@ router.post('/checkout', checkoutLimiter, validate(checkoutSchema), async (req, 
   if (!cod && (!prefix || !/^[A-Z]{3,4}$/.test(prefix))) throw new HttpError(503, 'Payments are not set up yet');
   const currency = process.env.KORAPAY_CURRENCY || 'NGN';
 
+  // Checking out again gives up on any earlier unpaid attempt, so its items are free for this one.
+  await releaseHoldsOfUser(req.user._id);
   const cart = await readCart(req.user._id);
   if (cart.items.length === 0) throw new HttpError(400, 'Your cart is empty');
   const problem = cart.items.find((i) => i.issue);
@@ -141,7 +147,7 @@ router.post('/checkout', checkoutLimiter, validate(checkoutSchema), async (req, 
     await assertCodMessageLimit({ user: req.user, phone: address.phone, email: req.body.email });
   }
 
-  const order = await Order.create({
+  const details = {
     user: req.user._id,
     orderNumber: orderNumber(),
     items: cart.items.map((i) => ({
@@ -167,12 +173,17 @@ router.post('/checkout', checkoutLimiter, validate(checkoutSchema), async (req, 
     // {PREFIX}-{uuid}: the router sends the webhook back here because of the prefix. A pay-on-delivery order
     // has no payment to wait for, so its reference never matches a KoraPay event.
     checkoutReference: cod ? `COD-${crypto.randomUUID()}` : `${prefix}-${crypto.randomUUID()}`,
-  });
+    stockHeld: true,
+  };
 
-  if (cod) {
-    await placeCodOrder(order);
-    return res.status(201).json({ orderNumber: order.orderNumber, paymentMethod: 'cod' });
-  }
+  // The stock is set aside and the order saved together. A pay-on-delivery order is also placed in the same step.
+  const order = await atomically(async () => {
+    await reserveStock(details.items);
+    const created = await Order.create(details);
+    if (cod) await placeCodOrder(created);
+    return created;
+  });
+  if (cod) return res.status(201).json({ orderNumber: order.orderNumber, paymentMethod: 'cod' });
 
   let charge;
   try {
@@ -184,7 +195,7 @@ router.post('/checkout', checkoutLimiter, validate(checkoutSchema), async (req, 
       redirectUrl: `${webUrl}/orders/${order.orderNumber}`,
     });
   } catch (err) {
-    await Order.updateOne({ _id: order._id }, { paymentStatus: 'failed' });
+    await markPaymentFailed(order);
     throw err;
   }
 
@@ -302,11 +313,7 @@ router.delete('/:orderNumber', async (req, res) => {
 // The customer's return page calls this so the order updates even if the webhook is a few seconds late.
 router.post('/:orderNumber/verify', async (req, res) => {
   const order = await findMine(req);
-  if (order.paymentStatus === 'pending') {
-    const charge = await korapay.verifyCharge(order.checkoutReference);
-    if (charge.status === 'success') await markOrderPaid(order, charge.amount);
-    else if (['failed', 'cancelled', 'canceled', 'expired'].includes(charge.status)) await Order.updateOne({ _id: order._id, paymentStatus: 'pending' }, { paymentStatus: 'failed' });
-  }
+  if (order.paymentStatus === 'pending') await checkPayment(order);
   res.json({ order: await view(await Order.findById(order._id)) });
 });
 

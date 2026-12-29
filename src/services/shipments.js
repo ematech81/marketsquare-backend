@@ -9,6 +9,7 @@ const Shipment = require('../models/Shipment');
 const { progressOf } = require('./orderProgress');
 const { settleCodOrder } = require('./orders');
 const { recordShipmentRefund, announceRefundDue } = require('./refunds');
+const { atomically, afterCommit } = require('../utils/atomic');
 
 const FLOW = ['placed', 'confirmed', 'packed', 'shipped', 'delivered'];
 const MAX_CODE_TRIES = 5;
@@ -49,8 +50,6 @@ async function moveShipment(shipment, status, allowed, opts = {}) {
   }
 
   const selfDelivered = shipment.fulfilledBy === 'vendor';
-  // Where the whole order stands before this change, so the customer is told only when the ORDER moves on.
-  const before = progressOf(await Shipment.find({ order: shipment.order }));
 
   if (status === 'shipped' && selfDelivered) {
     // The vendor says who is carrying it, so the customer and Square Market know. The code proves it arrived.
@@ -92,6 +91,17 @@ async function moveShipment(shipment, status, allowed, opts = {}) {
 
   shipment.status = status;
   shipment.timeline.push({ status, at: new Date() });
+  // The new status, the stock, the refund and the vendor's money are saved together, or not at all.
+  // (The code check above is outside this on purpose: a wrong guess must stay counted.)
+  await atomically(() => saveMove(shipment, { from, status, restock, silent: opts.silent }));
+  return shipment;
+}
+
+async function saveMove(shipment, { from, status, restock, silent }) {
+  // Where the whole order stood before this change, so the customer is told only when the ORDER moves on.
+  const earlier = await Shipment.find({ order: shipment.order });
+  const before = progressOf(earlier.map((s) => (String(s._id) === String(shipment._id) ? { ...s.toObject(), status: from } : s)));
+
   // Saved only if nothing else moved or refunded this shipment in the meantime.
   shipment.$where = { status: from, 'dispute.status': { $ne: 'refunded' } };
   try {
@@ -106,7 +116,7 @@ async function moveShipment(shipment, status, allowed, opts = {}) {
     // Money already paid for this package is now owed back.
     const owed = await recordShipmentRefund(shipment);
     // When a whole order is being cancelled, one message for all of it is sent by the caller.
-    if (owed > 0 && !opts.silent) {
+    if (owed > 0 && !silent) {
       const order = await Order.findById(shipment.order).select('orderNumber');
       announceRefundDue(order, owed, 'a package was cancelled');
     }
@@ -122,13 +132,12 @@ async function moveShipment(shipment, status, allowed, opts = {}) {
   }
 
   // `silent` is used when a whole order is cancelled: the customer gets one message for it, not one per package.
-  if (!opts.silent && ['confirmed', 'packed', 'shipped', 'delivered', 'cancelled'].includes(status)) {
+  if (!silent && ['confirmed', 'packed', 'shipped', 'delivered', 'cancelled'].includes(status)) {
     const order = await Order.findById(shipment.order);
     const user = order && (await User.findById(order.user));
     const after = progressOf(await Shipment.find({ order: shipment.order }));
-    if (order && user) notify.orderProgressed(order, user, { before, after, shipment });
+    if (order && user) afterCommit(() => notify.orderProgressed(order, user, { before, after, shipment }));
   }
-  return shipment;
 }
 
 module.exports = { moveShipment, FLOW, MAX_CODE_TRIES };

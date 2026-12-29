@@ -5,7 +5,7 @@ const crypto = require('crypto');
 const { spawnSync } = require('child_process');
 const path = require('path');
 const mongoose = require('mongoose');
-const { MongoMemoryServer } = require('mongodb-memory-server');
+const { MongoMemoryReplSet } = require('mongodb-memory-server');
 
 process.env.JWT_SECRET = 'test-secret';
 
@@ -30,7 +30,7 @@ const call = async (method, url, { token, body, raw } = {}) => {
 const account = (over = {}) => ({ name: 'Ada Obi', email: 'ada@example.com', phone: '08031234567', password: 'password123', ...over });
 
 before(async () => {
-  mongod = await MongoMemoryServer.create({ instance: { launchTimeout: 120000 } });
+  mongod = await MongoMemoryReplSet.create({ replSet: { count: 1 }, instanceOpts: [{ launchTimeout: 120000 }] });
   await mongoose.connect(mongod.getUri());
   await Promise.all(Object.values(mongoose.models).map((m) => m.init()));
   server = app.listen(0);

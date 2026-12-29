@@ -5,13 +5,14 @@ const Shipment = require('../models/Shipment');
 const User = require('../models/User');
 const Vendor = require('../models/Vendor');
 const { protect, requireRole } = require('../middleware/auth');
+const { KEPT } = require('../utils/sales');
 
 router.use(protect, requireRole('admin'));
 
 // Numbers and lists for the dashboard's Overview screen.
 router.get('/overview', async (req, res) => {
   const [paid, orderCount, activeVendors, pendingVendors, productCount, customerCount, applications, recent] = await Promise.all([
-    Order.aggregate([{ $match: { paymentStatus: 'paid' } }, { $group: { _id: null, sales: { $sum: '$total' }, count: { $sum: 1 } } }]),
+    Order.aggregate([{ $match: { paymentStatus: 'paid' } }, { $group: { _id: null, sales: { $sum: KEPT }, count: { $sum: 1 } } }]),
     Order.countDocuments({ paymentStatus: { $in: ['paid', 'mismatch', 'cod'] } }),
     Vendor.countDocuments({ status: 'approved' }),
     Vendor.countDocuments({ status: 'pending' }),

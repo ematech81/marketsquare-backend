@@ -6,6 +6,8 @@ const HttpError = require('../utils/httpError');
 const { moveShipment } = require('./shipments');
 const { notifyUser, notifyAdmins } = require('./notifications');
 const { announceRefundDue } = require('./refunds');
+const { releaseHold } = require('./stock');
+const { atomically } = require('../utils/atomic');
 
 const REASONS = ['Changed my mind', 'Ordered by mistake', 'Found a better price', 'Delivery would take too long', 'Need to change the address or items', 'Other'];
 
@@ -46,7 +48,10 @@ async function tellVendors(order, who) {
 }
 
 // Cancels every package that has not been delivered, puts the stock back, and records any refund.
-async function cancelOrder(order, { by, reason, note }) {
+// All of it happens or none of it does: an order is never left half cancelled.
+const cancelOrder = (order, details) => atomically(() => cancel(order, details));
+
+async function cancel(order, { by, reason, note }) {
   const cancelledAt = new Date();
   const base = { cancelledAt, cancelledBy: by, cancelReason: reason, cancelNote: note || undefined };
 
@@ -54,6 +59,7 @@ async function cancelOrder(order, { by, reason, note }) {
     // Nothing was paid. Claiming it while it is still pending stops a late payment from ever being processed.
     const claimed = await Order.findOneAndUpdate({ _id: order._id, paymentStatus: 'pending' }, { $set: { ...base, paymentStatus: 'cancelled' } }, { new: true });
     if (!claimed) throw new HttpError(409, 'This order just changed. Please refresh and try again.');
+    await releaseHold(order._id);
     return claimed;
   }
 

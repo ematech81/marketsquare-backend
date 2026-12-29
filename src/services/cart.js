@@ -1,7 +1,10 @@
 const Cart = require('../models/Cart');
+const { heldByUser } = require('./stock');
 
 const sameOptions = (a, b) =>
   a.length === b.length && a.every((x) => b.some((y) => y.name === x.name && y.value === x.value));
+
+const stockIssue = (available, wanted) => (available >= wanted ? null : available === 0 ? 'Out of stock' : `Only ${available} left`);
 
 // Reads the cart with live prices and stock. Items whose product was removed or unpublished are dropped
 // from the view, and items asking for more than is in stock are flagged so checkout can refuse them.
@@ -10,6 +13,13 @@ async function readCart(userId) {
     path: 'items.product',
     populate: { path: 'vendor', select: 'businessName status' },
   });
+
+  const held = await heldByUser(userId);
+  // The same product in two sizes shares one stock count.
+  const wanted = new Map();
+  for (const item of cart?.items ?? []) {
+    if (item.product) wanted.set(String(item.product._id), (wanted.get(String(item.product._id)) ?? 0) + item.quantity);
+  }
 
   const lines = [];
   for (const item of cart?.items ?? []) {
@@ -30,8 +40,8 @@ async function readCart(userId) {
       price: p.price,
       quantity: item.quantity,
       options: item.options,
-      stock: p.stock,
-      issue: p.stock < item.quantity ? (p.stock === 0 ? 'Out of stock' : `Only ${p.stock} left`) : null,
+      stock: p.stock + (held.get(String(p._id)) ?? 0),
+      issue: stockIssue(p.stock + (held.get(String(p._id)) ?? 0), wanted.get(String(p._id))),
       lineTotal: p.price * item.quantity,
     });
   }

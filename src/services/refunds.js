@@ -3,13 +3,16 @@ const Shipment = require('../models/Shipment');
 const { grossOf } = require('./wallet');
 const { notifyAdmins } = require('./notifications');
 const { sendMail } = require('./mailer');
+const { atomically, afterCommit } = require('../utils/atomic');
 
 const money = (n) => `₦${Number(n).toLocaleString('en-NG')}`;
 
 // Adds one package (its items and delivery fee) to what is owed back to the customer, and returns that amount.
 // Nothing is owed when no money was taken: a pay-on-delivery package that never reached the customer.
 // Each package can only ever be added once, however many times this is called.
-async function recordShipmentRefund(shipment) {
+const recordShipmentRefund = (shipment) => atomically(() => addToRefund(shipment));
+
+async function addToRefund(shipment) {
   const order = await Order.findById(shipment.order).select('paymentStatus');
   const taken = order && (order.paymentStatus === 'paid' || (order.paymentStatus === 'cod' && shipment.status === 'delivered'));
   if (!taken) return 0;
@@ -38,7 +41,7 @@ function announceRefundDue(order, amount, why) {
     link: `/orders/${order.orderNumber}`,
   });
   const text = `Order ${order.orderNumber}: ${why}. Please refund the customer ${money(amount)} from your KoraPay dashboard, then open the order in the dashboard and mark it as refunded.`;
-  sendMail({ to: process.env.ADMIN_ALERT_EMAIL, subject: `Refund due: order ${order.orderNumber} (${money(amount)})`, text, html: `<p>${text}</p>` });
+  afterCommit(() => sendMail({ to: process.env.ADMIN_ALERT_EMAIL, subject: `Refund due: order ${order.orderNumber} (${money(amount)})`, text, html: `<p>${text}</p>` }));
 }
 
 module.exports = { recordShipmentRefund, announceRefundDue };

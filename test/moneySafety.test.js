@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const crypto = require('crypto');
 const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
-const { MongoMemoryServer } = require('mongodb-memory-server');
+const { MongoMemoryReplSet } = require('mongodb-memory-server');
 
 process.env.JWT_SECRET = 'test-secret';
 process.env.KORAPAY_SECRET_KEY = 'sk_test_unit';
@@ -115,7 +115,7 @@ let storeProduct;
 let otherProduct;
 
 before(async () => {
-  mongod = await MongoMemoryServer.create({ instance: { launchTimeout: 120000 } });
+  mongod = await MongoMemoryReplSet.create({ replSet: { count: 1 }, instanceOpts: [{ launchTimeout: 120000 }] });
   await mongoose.connect(mongod.getUri());
   await Promise.all(Object.values(mongoose.models).map((m) => m.init()));
   server = app.listen(0);
