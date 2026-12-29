@@ -66,7 +66,7 @@ after(async () => {
 
 test('the store rules are public', async () => {
   const res = await call('GET', '/settings');
-  assert.deepEqual(res.data, { minOrderAmount: 30000, returnDays: 30, requireListingApproval: true, codEnabled: true, codMaxAmount: 100000 });
+  assert.deepEqual(res.data, { minOrderAmount: 30000, returnDays: 0, requireListingApproval: true, codEnabled: true, codMaxAmount: 100000 });
 });
 
 test('orders under the minimum are refused, with a clear message', async () => {

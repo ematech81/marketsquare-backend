@@ -42,6 +42,10 @@ const shipmentSchema = new mongoose.Schema(
     deliveredBy: { type: String, enum: ['code', 'customer', 'admin'] },
     // Set once this package has been added to the order's refund, so it is never counted twice.
     refundRecordedAt: Date,
+    // A return is being handled: the vendor's money for this package waits.
+    returnOpen: { type: Boolean, default: false },
+    // Refunded already for returned items, so a later full refund does not pay for them again.
+    returnedAmount: { type: Number, default: 0 },
     // What the vendor earns from this shipment, and when it can be paid out.
     earning: {
       gross: Number,

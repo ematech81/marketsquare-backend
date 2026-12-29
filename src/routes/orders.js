@@ -3,6 +3,8 @@ const crypto = require('crypto');
 const { z } = require('zod');
 const Order = require('../models/Order');
 const Shipment = require('../models/Shipment');
+const ReturnRequest = require('../models/ReturnRequest');
+const returns = require('../services/returns');
 const { quoteCart } = require('../services/delivery');
 const validate = require('../middleware/validate');
 const { protect } = require('../middleware/auth');
@@ -52,6 +54,7 @@ const orderNumber = () => `SM-${crypto.randomInt(10000000, 99999999)}`;
 // code or a button on them, and they are numbered, not named.
 const view = async (order) => {
   const shipments = await Shipment.find({ order: order._id });
+  const requests = await ReturnRequest.find({ order: order._id }).sort({ createdAt: -1 });
   const o = order.toObject();
   delete o.checkoutReference;
   delete o.deliveries;
@@ -79,11 +82,26 @@ const view = async (order) => {
       const flags = {
         // "I received my order" works once it has shipped. "Report a problem" works until the vendor's money is released.
         canConfirm: p.status === 'shipped' && !open,
-        canReport: ['shipped', 'delivered'].includes(p.status) && !open && p.dispute?.status !== 'refunded' && !p.earning?.releasedAt,
+        canReport: ['shipped', 'delivered'].includes(p.status) && !open && p.dispute?.status !== 'refunded' && !p.earning?.releasedAt && !p.returnOpen,
+        canReturn: returns.whyNotReturnable(order, sh, requests) === null,
+        returnBy: returns.returnBy(sh) ?? undefined,
+        returnable: returns.remaining(sh, requests),
+        returns: requests
+          .filter((r) => String(r.shipment) === String(sh._id))
+          .map((r) => ({
+            id: r._id,
+            status: r.status,
+            reason: returns.REASONS[r.reason],
+            items: r.items.map((i) => ({ title: i.title, quantity: i.quantity })),
+            note: r.decisionNote,
+            refundAmount: r.refundAmount,
+          })),
       };
       delete p.earning;
       delete p.codeAttempts;
       delete p.refundRecordedAt;
+      delete p.returnOpen;
+      delete p.returnedAmount;
       delete p.vendor;
       if (p.dispute) p.dispute = { status: p.dispute.status, reason: p.dispute.reason, openedAt: p.dispute.openedAt };
       if (p.status !== 'shipped') delete p.deliveryCode;
@@ -281,6 +299,28 @@ router.post('/:orderNumber/shipments/:id/report', validate(z.object({ reason: z.
   if (!shipment) throw new HttpError(404, 'Shipment not found');
   if (String(order.user) !== String(req.user._id)) throw new HttpError(403, 'Only the customer can report a problem');
   await openDispute(shipment, req.body.reason);
+  res.json({ order: await view(await Order.findById(order._id)) });
+});
+
+const returnSchema = z.object({
+  items: z.array(z.object({ line: z.number().int().min(0), quantity: z.number().int().min(1) })).min(1, 'Choose what you are returning').max(50),
+  reason: z.enum(['faulty', 'wrong_item', 'not_as_described', 'changed_mind'], { message: 'Choose why you are returning it' }),
+  details: z.string().trim().max(500, 'Keep it under 500 characters').optional(),
+});
+
+router.post('/:orderNumber/shipments/:id/returns', validate(returnSchema), async (req, res) => {
+  const order = await findMine(req);
+  if (String(order.user) !== String(req.user._id)) throw new HttpError(403, 'Only the customer can ask for a return');
+  await returns.requestReturn(order, req.params.id, req.body);
+  res.status(201).json({ order: await view(await Order.findById(order._id)) });
+});
+
+router.post('/:orderNumber/returns/:returnId/cancel', async (req, res) => {
+  const order = await findMine(req);
+  if (String(order.user) !== String(req.user._id)) throw new HttpError(403, 'Only the customer can cancel their return');
+  const mine = await ReturnRequest.exists({ _id: req.params.returnId, order: order._id });
+  if (!mine) throw new HttpError(404, 'Return not found');
+  await returns.cancelReturn(req.params.returnId);
   res.json({ order: await view(await Order.findById(order._id)) });
 });
 

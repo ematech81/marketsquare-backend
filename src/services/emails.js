@@ -118,6 +118,15 @@ function passwordReset(user, link) {
 
 module.exports = { esc, orderReceived, newOrderAlert, shipmentUpdate, vendorDecision, passwordReset };
 
+// Tells the customer where their return has got to.
+function returnUpdate(order, user, heading, line) {
+  const to = order.contactEmail || user.email;
+  const text = [`Hi ${user.name},`, '', line, '', `See your order: ${orderLink(order)}`].join('\n');
+  const html = wrap(heading, `<p>Hi ${esc(user.name)},</p><p>${esc(line)}</p>${button(orderLink(order), 'See your order')}`);
+  return sendMail({ to, subject: `${heading}: order ${order.orderNumber}`, text, html });
+}
+module.exports.returnUpdate = returnUpdate;
+
 // ---------- Vendor-facing emails ----------
 
 const vendorLink = process.env.DASHBOARD_URL || 'http://localhost:3001';

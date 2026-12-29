@@ -26,6 +26,7 @@ app.use('/api/admin', require('./routes/adminOrders'));
 app.use('/api/admin', require('./routes/adminCustomers'));
 app.use('/api/admin', require('./routes/adminVendorTools'));
 app.use('/api/admin', require('./routes/adminEarnings'));
+app.use('/api/admin', require('./routes/adminReturns'));
 app.use('/api/admin', require('./routes/banners').adminRouter);
 app.use('/api/vendor', require('./routes/vendorProducts'));
 app.use('/api/vendor', require('./routes/vendorOrders'));

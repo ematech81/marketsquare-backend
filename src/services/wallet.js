@@ -5,6 +5,7 @@ const HttpError = require('../utils/httpError');
 const { getStoreSettings } = require('./storeSettings');
 const { notifyUser } = require('./notifications');
 const { atomically, afterCommit } = require('../utils/atomic');
+const { returnDays } = require('../config/env');
 
 const DAY = 86400000;
 // A vendor's first deliveries wait a little longer, while they have no track record (Etsy does the same for new shops).
@@ -43,7 +44,8 @@ async function credit(shipment) {
   const net = gross - commission + deliveryFee;
 
   const earlier = await Shipment.countDocuments({ vendor: vendor._id, status: 'delivered', _id: { $ne: shipment._id } });
-  const holdDays = settings.payoutHoldDays + (earlier < NEW_VENDOR_DELIVERIES ? settings.newVendorExtraHoldDays : 0);
+  // Never shorter than the return period, so a return can always be taken from these earnings.
+  const holdDays = Math.max(settings.payoutHoldDays, returnDays) + (earlier < NEW_VENDOR_DELIVERIES ? settings.newVendorExtraHoldDays : 0);
   const now = new Date();
   const releaseAt = new Date(now.getTime() + holdDays * DAY);
 
@@ -73,6 +75,7 @@ async function release(shipmentId) {
       'earning.releasedAt': { $exists: false },
       'earning.reversedAt': { $exists: false },
       'dispute.status': { $nin: ['open', 'refunded'] },
+      returnOpen: { $ne: true },
     },
     { $set: { 'earning.releasedAt': new Date() } },
     { new: true }
@@ -101,6 +104,7 @@ async function releaseDueEarnings({ vendorId } = {}) {
     'earning.reversedAt': { $exists: false },
     'earning.releaseAt': { $lte: new Date() },
     'dispute.status': { $nin: ['open', 'refunded'] },
+    returnOpen: { $ne: true },
   };
   if (vendorId) filter.vendor = vendorId;
   const due = await Shipment.find(filter).select('_id');

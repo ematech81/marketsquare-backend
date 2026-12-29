@@ -169,6 +169,7 @@ router.post('/shipments/:id/reverse-credit', async (req, res) => {
   const shipment = await Shipment.findById(req.params.id);
   if (!shipment) throw new HttpError(404, 'Shipment not found');
   if (shipment.status !== 'delivered') throw new HttpError(409, 'Only a delivered shipment has a credit to take back');
+  if (shipment.returnOpen) throw new HttpError(409, 'A return is open for this package. Finish it first, on the Returns page');
   const { net, refundDue } = await atomically(async () => ({
     net: await wallet.reverseCredit(shipment),
     refundDue: await recordShipmentRefund(shipment),

@@ -32,6 +32,8 @@ const row = (s) => ({
   deliveredBy: s.deliveredBy,
   codeTriesLeft: Math.max(0, MAX_CODE_TRIES - (s.codeAttempts ?? 0)),
   dispute: s.dispute?.status ? { status: s.dispute.status, reason: s.dispute.reason } : undefined,
+  returnOpen: s.returnOpen || undefined,
+  returnedAmount: s.returnedAmount || undefined,
   // What the vendor earns from it, and when it can be paid out. The delivery code is never sent to the vendor.
   earning: s.earning?.net !== undefined ? { net: s.earning.net, commission: s.earning.commission, releaseAt: s.earning.releaseAt, releasedAt: s.earning.releasedAt } : undefined,
 });

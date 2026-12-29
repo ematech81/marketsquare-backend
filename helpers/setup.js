@@ -10,4 +10,5 @@ for (const key of [
   process.env[key] = '';
 }
 process.env.MIN_ORDER_AMOUNT = '0';
+process.env.RETURN_DAYS = '0'; // no return window unless a test asks for one, so earnings can be released at once
 process.env.MONGODB_URI = ''; // tests use their own in-memory database, never Atlas

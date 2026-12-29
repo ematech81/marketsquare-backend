@@ -19,6 +19,7 @@ async function openDispute(shipment, reason) {
   }
   if (shipment.dispute?.status === 'open') throw new HttpError(409, 'You already reported a problem with this order. Square Market is looking into it');
   if (shipment.dispute?.status === 'refunded') throw new HttpError(409, 'This package has already been refunded');
+  if (shipment.returnOpen) throw new HttpError(409, 'A return for this package is already in progress');
   if (shipment.earning?.releasedAt) {
     throw new HttpError(409, 'The protection period for this order is over. Please contact Square Market support');
   }
