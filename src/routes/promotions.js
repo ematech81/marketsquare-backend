@@ -2,12 +2,16 @@ const { z } = require('zod');
 const express = require('express');
 const Product = require('../models/Product');
 const Promotion = require('../models/Promotion');
+const PromotionCharge = require('../models/PromotionCharge');
 const Vendor = require('../models/Vendor');
 const validate = require('../middleware/validate');
 const { protect, requireRole } = require('../middleware/auth');
 const { requireVendor } = require('../middleware/vendor');
 const { getStoreSettings } = require('../services/storeSettings');
-const { buyPromotion, grantPromotion, cancelPromotion, listPromotions } = require('../services/promotions');
+const { buyPromotion, grantPromotion, cancelPromotion, listPromotions, startCardPayment, checkCharge } = require('../services/promotions');
+const { checkoutLimiter } = require('../middleware/rateLimit');
+const { clientUrl } = require('../config/env');
+const HttpError = require('../utils/httpError');
 const { releaseDueEarnings } = require('../services/wallet');
 const { notifyUser } = require('../services/notifications');
 
@@ -39,10 +43,40 @@ vendorRouter.get('/promotions', vendorOnly, async (req, res) => {
   });
 });
 
+const purchase = validate(z.object({ productId, days: days.refine((d) => DURATIONS.includes(d), 'Choose 7, 14 or 30 days') }));
+
+// Where KoraPay sends the vendor back to: the dashboard they are using, if it is one of ours.
+const dashboardUrl = (req) => {
+  const known = clientUrl.split(',').map((o) => o.trim());
+  const origin = known.includes(req.headers.origin) ? req.headers.origin : process.env.DASHBOARD_URL || 'http://localhost:3001';
+  return `${origin}/promotions`;
+};
+
+// Paying by card or bank transfer: returns KoraPay's payment page.
+vendorRouter.post('/promotions/pay', vendorOnly, checkoutLimiter, purchase, async (req, res) => {
+  const payment = await startCardPayment({
+    vendorId: req.vendor._id,
+    customer: { name: req.user.name, email: req.user.email },
+    productId: req.body.productId,
+    days: req.body.days,
+    returnUrl: dashboardUrl(req),
+  });
+  res.status(201).json(payment);
+});
+
+// The vendor is back from KoraPay: find out what happened.
+vendorRouter.post('/promotions/confirm', vendorOnly, validate(z.object({ reference: z.string().max(100) })), async (req, res) => {
+  const charge = await PromotionCharge.findOne({ reference: req.body.reference, vendor: req.vendor._id });
+  if (!charge) throw new HttpError(404, 'Payment not found');
+  const after = await checkCharge(charge);
+  res.json({ status: after.status, outcome: after.outcome });
+});
+
+// Paying from the wallet.
 vendorRouter.post(
   '/promotions',
   vendorOnly,
-  validate(z.object({ productId, days: days.refine((d) => DURATIONS.includes(d), 'Choose 7, 14 or 30 days') })),
+  purchase,
   async (req, res) => {
     const promotion = await buyPromotion(req.vendor._id, req.body.productId, req.body.days);
     res.status(201).json({ promotion });

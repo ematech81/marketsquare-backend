@@ -5,6 +5,7 @@ const { port, nodeEnv } = require('./config/env');
 const { reportError } = require('./services/monitor');
 const { releaseDueEarnings } = require('./services/wallet');
 const { recheckPendingPayments } = require('./services/payments');
+const { recheckPromotionPayments } = require('./services/promotions');
 const mailer = require('./services/mailer');
 
 const server = app.listen(port, () => console.log(`API running on http://localhost:${port}`));
@@ -31,6 +32,7 @@ const timers = [
   every(10, 'Releasing vendor earnings', () => releaseDueEarnings()),
   // Asks KoraPay about payments still waiting, and puts abandoned checkouts' stock back on sale.
   every(5, 'Rechecking payments', () => recheckPendingPayments()),
+  every(5, 'Rechecking promotion payments', () => recheckPromotionPayments()),
 ];
 
 // On a restart or deploy: stop taking new requests, let the current ones and any background work finish, then exit.

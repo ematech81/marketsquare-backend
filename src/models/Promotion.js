@@ -13,7 +13,7 @@ const promotionSchema = new mongoose.Schema(
     // Naira paid for it, and how much of that was later given back.
     price: { type: Number, required: true, min: 0 },
     refunded: { type: Number, default: 0, min: 0 },
-    source: { type: String, enum: ['wallet', 'admin'], required: true },
+    source: { type: String, enum: ['wallet', 'card', 'admin'], required: true },
     note: { type: String, trim: true, maxlength: 200 },
     cancelledAt: { type: Date },
   },

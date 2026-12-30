@@ -6,8 +6,14 @@ const bcrypt = require('bcryptjs');
 const { MongoMemoryReplSet } = require('mongodb-memory-server');
 
 process.env.JWT_SECRET = 'test-secret';
+process.env.KORAPAY_SECRET_KEY = 'sk_test_unit';
+process.env.KORAPAY_PREFIX = 'SQM';
 
+const crypto = require('crypto');
 const app = require('../src/app');
+const korapay = require('../src/services/korapay');
+const PromotionCharge = require('../src/models/PromotionCharge');
+const { recheckPromotionPayments } = require('../src/services/promotions');
 const User = require('../src/models/User');
 const Vendor = require('../src/models/Vendor');
 const Product = require('../src/models/Product');
@@ -115,6 +121,65 @@ test('the admin can promote any product and record money received, and the incom
   const list = (await call('GET', '/admin/promotions', { token: admin })).data;
   assert.equal(list.earned, 4500); // 500 kept from the cancelled one, plus 4,000
   assert.equal((await call('GET', '/admin/earnings', { token: admin })).data.promotions, 4500);
+});
+
+// KoraPay's signed notification.
+const paid = (reference, amount) => {
+  const data = { reference, status: 'success', amount, currency: 'NGN' };
+  const signature = crypto.createHmac('sha256', process.env.KORAPAY_SECRET_KEY).update(JSON.stringify(data)).digest('hex');
+  return fetch(`${base}/webhooks/korapay`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-korapay-signature': signature }, body: JSON.stringify({ event: 'charge.success', data }) });
+};
+let asked;
+const payByCard = async (productId) => {
+  korapay.initializeCharge = async (request) => {
+    asked = request;
+    return { checkout_url: 'https://pay.example/abc' };
+  };
+  return call('POST', '/vendor/promotions/pay', { token: seller, body: { productId, days: 7 } });
+};
+
+test('a vendor with an empty wallet can pay through KoraPay, and it starts only once the money arrives', async () => {
+  await Vendor.updateOne({ _id: vendor._id }, { walletBalance: 0 });
+  await Promotion.deleteMany({});
+  const res = await payByCard(String(mine._id));
+  assert.equal(res.status, 201);
+  assert.equal(res.data.checkoutUrl, 'https://pay.example/abc');
+  assert.equal(asked.amount, 3500);
+  assert.match(asked.reference, /^SQM-PRM-/);
+  assert.match(asked.redirectUrl, /\/promotions\?pay=SQM-PRM-/);
+  assert.equal(await Promotion.countDocuments(), 0);
+
+  // The notification twice, and the vendor's return: one promotion.
+  await paid(asked.reference, 3500);
+  await paid(asked.reference, 3500);
+  const back = await call('POST', '/vendor/promotions/confirm', { token: seller, body: { reference: asked.reference } });
+  assert.deepEqual(back.data, { status: 'paid', outcome: 'started' });
+  assert.equal(await Promotion.countDocuments({ source: 'card', price: 3500 }), 1);
+  assert.equal(await balance(), 0);
+});
+
+test('a second payment for a product already promoted goes to the wallet instead of being lost', async () => {
+  const charge = await PromotionCharge.create({ vendor: vendor._id, product: mine._id, days: 7, price: 3500, reference: 'SQM-PRM-second' });
+  await paid(charge.reference, 3500);
+  assert.equal((await PromotionCharge.findById(charge._id)).outcome, 'wallet');
+  assert.equal(await balance(), 3500);
+  assert.equal(await Promotion.countDocuments(), 1);
+});
+
+test('too little money starts nothing', async () => {
+  await Promotion.deleteMany({});
+  await payByCard(String(mine._id));
+  await paid(asked.reference, 100);
+  assert.equal((await PromotionCharge.findOne({ reference: asked.reference })).status, 'review');
+  assert.equal(await Promotion.countDocuments(), 0);
+});
+
+test('a missed notification is caught by the recheck', async () => {
+  await payByCard(String(mine._id));
+  korapay.verifyCharge = async () => ({ status: 'success', amount: 3500, currency: 'NGN' });
+  await recheckPromotionPayments(new Date(Date.now() + 11 * 60 * 1000));
+  assert.equal((await PromotionCharge.findOne({ reference: asked.reference })).status, 'paid');
+  assert.equal(await Promotion.countDocuments({ source: 'card' }), 1);
 });
 
 test('when promotions are switched off, vendors cannot buy', async () => {

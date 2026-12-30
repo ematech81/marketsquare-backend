@@ -1,6 +1,8 @@
 const router = require('express').Router();
 const crypto = require('crypto');
 const Order = require('../models/Order');
+const PromotionCharge = require('../models/PromotionCharge');
+const { confirmCharge } = require('../services/promotions');
 const korapay = require('../services/korapay');
 const { markOrderPaid } = require('../services/orders');
 const { notifyAdmins } = require('../services/notifications');
@@ -26,6 +28,10 @@ router.post('/korapay', async (req, res) => {
   }
 
   if (event === 'charge.success' && data.status === 'success') {
+    if (await PromotionCharge.exists({ reference: data.reference })) {
+      await confirmCharge(data.reference, data.amount, data.currency);
+      return res.status(200).json({ ok: true });
+    }
     const order = await Order.findOne({ checkoutReference: data.reference });
     // An event for a reference we do not know: acknowledge so the router does not keep retrying it.
     if (!order) {
