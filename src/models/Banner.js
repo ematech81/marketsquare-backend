@@ -16,6 +16,9 @@ const bannerSchema = new mongoose.Schema(
     // Where a click goes: a page on this site ("/products?category=fashion") or a full https:// address. Empty means no link.
     link: { type: String, trim: true, maxlength: 500 },
     active: { type: Boolean, default: true },
+    // Set when a vendor paid for this slot: the booking it belongs to, and when it comes off the homepage by itself.
+    promotion: { type: mongoose.Schema.Types.ObjectId, ref: 'Promotion' },
+    endsAt: { type: Date },
     // Lower numbers show first.
     order: { type: Number, default: 0, index: true },
   },

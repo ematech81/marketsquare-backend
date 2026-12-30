@@ -77,7 +77,7 @@ test('the public list shows active banners in order, and hides the admin-only de
 
   const all = (await call('GET', '/admin/banners', { token: admin })).data;
   assert.equal(all.banners.length, 3);
-  assert.equal(all.max, 6);
+  assert.equal(all.max, 10);
 
   const pub = (await call('GET', '/banners')).data.banners;
   assert.equal(pub.length, 2); // the inactive one is hidden
@@ -112,20 +112,18 @@ test('banners can be reordered, switched on and off, edited, and given a phone i
   assert.equal((await call('GET', '/banners')).data.banners.find((b) => b.alt === 'Promotion number 1').mobileImage, undefined);
 });
 
-test('at most 6 banners, and removing one makes room', async () => {
+test('at most 10 banners of its own, and removing one makes room', async () => {
   const post = (n) => call('POST', '/admin/banners', { token: admin, body: banner(n) });
-  await post(4);
-  await post(5);
-  await post(6);
-  assert.equal((await call('GET', '/admin/banners', { token: admin })).data.banners.length, 6);
+  for (let n = 4; n <= 10; n += 1) await post(n);
+  assert.equal((await call('GET', '/admin/banners', { token: admin })).data.banners.length, 10);
 
-  const seventh = await post(7);
-  assert.equal(seventh.status, 409);
-  assert.match(seventh.data.message, /6 banners/);
+  const eleventh = await post(11);
+  assert.equal(eleventh.status, 409);
+  assert.match(eleventh.data.message, /10 banners/);
 
   const first = (await call('GET', '/admin/banners', { token: admin })).data.banners[0]._id;
   assert.equal((await call('DELETE', `/admin/banners/${first}`, { token: admin })).status, 200);
-  assert.equal((await post(7)).status, 201);
+  assert.equal((await post(11)).status, 201);
   assert.equal((await call('DELETE', `/admin/banners/${first}`, { token: admin })).status, 404);
 });
 
@@ -136,7 +134,7 @@ test('the size of each design is kept, so the home page can fit it', async () =>
   await call('DELETE', '/admin/banners/' + first, { token: admin });
   const ok = await call('POST', '/admin/banners', { token: admin, body: { ...banner(8), image: { url: 'https://res.cloudinary.com/demo/image/upload/sized.jpg', width: 940, height: 348 } } });
   assert.equal(ok.status, 201);
-  const shown = (await call('GET', '/banners')).data.banners.find((b) => b.alt === 'Promotion number 8');
+  const shown = (await call('GET', '/banners')).data.banners.find((b) => b.image.endsWith('sized.jpg'));
   assert.equal(shown.width, 940);
   assert.equal(shown.height, 348);
   assert.equal((await call('POST', '/admin/banners', { token: admin, body: { ...banner(9), image: { url: 'https://res.cloudinary.com/demo/image/upload/x.jpg', width: -5 } } })).status, 400);

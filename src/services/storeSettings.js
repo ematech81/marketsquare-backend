@@ -25,6 +25,9 @@ const DEFAULTS = {
   // Vendors pay this per day to have a product shown as "Sponsored", from their wallet balance.
   promotionEnabled: true,
   promotionPricePerDay: 500,
+  // A place on the homepage banner, which the admin designs. At most bannerSlots can be sold at once (0 sells none).
+  bannerPricePerDay: 3000,
+  bannerSlots: 10,
 };
 
 async function getStoreSettings() {

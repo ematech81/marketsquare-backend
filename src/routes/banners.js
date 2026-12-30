@@ -5,14 +5,27 @@ const validate = require('../middleware/validate');
 const { protect, requireRole } = require('../middleware/auth');
 const HttpError = require('../utils/httpError');
 const { signUpload } = require('../utils/cloudinary');
+const { publishBanner } = require('../services/promotions');
 
-// The home page shows at most this many banners.
-const MAX_BANNERS = 6;
+// The store's own banners. Vendors' paid banners are counted separately, by the "banner slots" setting.
+const MAX_BANNERS = 10;
+const own = { promotion: null };
+const notExpired = () => ({ $or: [{ endsAt: null }, { endsAt: { $gt: new Date() } }] });
+
+function shuffle(list) {
+  for (let i = list.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [list[i], list[j]] = [list[j], list[i]];
+  }
+  return list;
+}
 
 // ---------- Public: what the home page shows ----------
 
 router.get('/banners', async (req, res) => {
-  const banners = await Banner.find({ active: true }).sort({ order: 1, createdAt: 1 }).limit(MAX_BANNERS);
+  const all = await Banner.find({ active: true, ...notExpired() }).sort({ order: 1, createdAt: 1 });
+  // The store's own banners keep the admin's order. Paid ones follow in a new order each time, so none is always last.
+  const banners = [...all.filter((b) => !b.promotion), ...shuffle(all.filter((b) => b.promotion))];
   res.json({
     banners: banners.map((b) => ({
       id: b._id,
@@ -57,7 +70,7 @@ const bannerSchema = z.object({
 });
 
 admin.get('/banners', async (req, res) => {
-  const banners = await Banner.find().sort({ order: 1, createdAt: 1 });
+  const banners = await Banner.find(notExpired()).sort({ order: 1, createdAt: 1 });
   res.json({ banners, max: MAX_BANNERS });
 });
 
@@ -68,8 +81,8 @@ admin.get('/banners/:id', async (req, res) => {
 });
 
 admin.post('/banners', validate(bannerSchema), async (req, res) => {
-  if ((await Banner.countDocuments()) >= MAX_BANNERS) {
-    throw new HttpError(409, `The home page can show ${MAX_BANNERS} banners. Remove one before adding another`);
+  if ((await Banner.countDocuments(own)) >= MAX_BANNERS) {
+    throw new HttpError(409, `You can have ${MAX_BANNERS} banners of your own. Remove one before adding another`);
   }
   const last = await Banner.findOne().sort({ order: -1 });
   const banner = await Banner.create({ ...req.body, order: (last?.order ?? -1) + 1 });
@@ -79,31 +92,47 @@ admin.post('/banners', validate(bannerSchema), async (req, res) => {
 admin.put('/banners/:id', validate(bannerSchema), async (req, res) => {
   const banner = await Banner.findById(req.params.id);
   if (!banner) throw new HttpError(404, 'Banner not found');
-  banner.set({ ...req.body, mobileImage: req.body.mobileImage });
+  // A paid banner's design can be corrected, but it stays linked to the product that was paid for, and showing.
+  const locked = banner.promotion ? { link: banner.link, active: true } : {};
+  banner.set({ ...req.body, mobileImage: req.body.mobileImage, ...locked });
   await banner.save();
   res.json({ banner });
 });
 
 // Sets the order: the ids, first to last.
-admin.patch('/banners-order', validate(z.object({ ids: z.array(z.string().regex(/^[a-f\d]{24}$/i)).max(MAX_BANNERS) })), async (req, res) => {
+admin.patch('/banners-order', validate(z.object({ ids: z.array(z.string().regex(/^[a-f\d]{24}$/i)).max(100) })), async (req, res) => {
   await Banner.bulkWrite(req.body.ids.map((id, i) => ({ updateOne: { filter: { _id: id }, update: { $set: { order: i } } } })));
-  res.json({ banners: await Banner.find().sort({ order: 1, createdAt: 1 }) });
+  res.json({ banners: await Banner.find(notExpired()).sort({ order: 1, createdAt: 1 }) });
 });
 
 admin.patch('/banners/:id/active', validate(z.object({ active: z.boolean() })), async (req, res) => {
-  const banner = await Banner.findByIdAndUpdate(req.params.id, { active: req.body.active }, { new: true });
+  const banner = await Banner.findById(req.params.id);
   if (!banner) throw new HttpError(404, 'Banner not found');
+  if (banner.promotion) throw new HttpError(409, 'A vendor paid for this banner. To take it down, end it on the Promotions page');
+  banner.active = req.body.active;
+  await banner.save();
   res.json({ banner });
 });
 
 admin.delete('/banners/:id', async (req, res) => {
-  const banner = await Banner.findByIdAndDelete(req.params.id);
+  const banner = await Banner.findById(req.params.id);
   if (!banner) throw new HttpError(404, 'Banner not found');
+  if (banner.promotion && banner.endsAt > new Date()) {
+    throw new HttpError(409, 'A vendor paid for this banner. To take it down, end it on the Promotions page');
+  }
+  await banner.deleteOne();
   res.json({ ok: true });
 });
 
 admin.post('/banners-upload-sign', (req, res) => {
   res.json(signUpload('squaremarket/banners', req.body?.name));
+});
+
+// The design for a vendor's paid banner: publishing it starts their paid days.
+const design = bannerSchema.pick({ title: true, image: true, mobileImage: true, alt: true });
+admin.post('/promotions/:id/publish', validate(design), async (req, res) => {
+  const banner = await publishBanner(req.params.id, req.body);
+  res.status(201).json({ banner });
 });
 
 module.exports = { publicRouter: router, adminRouter: admin };

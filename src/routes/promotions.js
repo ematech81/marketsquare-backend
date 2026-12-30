@@ -8,7 +8,7 @@ const validate = require('../middleware/validate');
 const { protect, requireRole } = require('../middleware/auth');
 const { requireVendor } = require('../middleware/vendor');
 const { getStoreSettings } = require('../services/storeSettings');
-const { buyPromotion, grantPromotion, cancelPromotion, listPromotions, startCardPayment, checkCharge } = require('../services/promotions');
+const { buyPromotion, grantPromotion, cancelPromotion, listPromotions, startCardPayment, checkCharge, bannerSlotsLeft } = require('../services/promotions');
 const { checkoutLimiter } = require('../middleware/rateLimit');
 const { clientUrl } = require('../config/env');
 const HttpError = require('../utils/httpError');
@@ -18,6 +18,7 @@ const { notifyUser } = require('../services/notifications');
 const DURATIONS = [7, 14, 30];
 const productId = z.string().regex(/^[a-f0-9]{24}$/i, 'Choose a product');
 const days = z.number().int().min(1, 'Choose at least 1 day').max(90, 'At most 90 days');
+const placement = z.enum(['sponsored', 'banner']).default('sponsored');
 const eligible = (filter) => Product.find({ ...filter, status: 'active', stock: { $gt: 0 } }).select('title price').sort({ title: 1 }).limit(500);
 const options = (products) => products.map((p) => ({ id: p._id, title: p.title, price: p.price }));
 
@@ -36,6 +37,8 @@ vendorRouter.get('/promotions', vendorOnly, async (req, res) => {
   res.json({
     enabled: settings.promotionEnabled,
     pricePerDay: settings.promotionPricePerDay,
+    bannerPricePerDay: settings.bannerPricePerDay,
+    bannerSlotsLeft: await bannerSlotsLeft(settings),
     durations: DURATIONS,
     balance: vendor.walletBalance,
     products: options(products),
@@ -43,7 +46,7 @@ vendorRouter.get('/promotions', vendorOnly, async (req, res) => {
   });
 });
 
-const purchase = validate(z.object({ productId, days: days.refine((d) => DURATIONS.includes(d), 'Choose 7, 14 or 30 days') }));
+const purchase = validate(z.object({ productId, placement, days: days.refine((d) => DURATIONS.includes(d), 'Choose 7, 14 or 30 days') }));
 
 // Where KoraPay sends the vendor back to: the dashboard they are using, if it is one of ours.
 const dashboardUrl = (req) => {
@@ -59,6 +62,7 @@ vendorRouter.post('/promotions/pay', vendorOnly, checkoutLimiter, purchase, asyn
     customer: { name: req.user.name, email: req.user.email },
     productId: req.body.productId,
     days: req.body.days,
+    placement: req.body.placement,
     returnUrl: dashboardUrl(req),
   });
   res.status(201).json(payment);
@@ -69,7 +73,7 @@ vendorRouter.post('/promotions/confirm', vendorOnly, validate(z.object({ referen
   const charge = await PromotionCharge.findOne({ reference: req.body.reference, vendor: req.vendor._id });
   if (!charge) throw new HttpError(404, 'Payment not found');
   const after = await checkCharge(charge);
-  res.json({ status: after.status, outcome: after.outcome });
+  res.json({ status: after.status, outcome: after.outcome, placement: after.placement });
 });
 
 // Paying from the wallet.
@@ -78,7 +82,7 @@ vendorRouter.post(
   vendorOnly,
   purchase,
   async (req, res) => {
-    const promotion = await buyPromotion(req.vendor._id, req.body.productId, req.body.days);
+    const promotion = await buyPromotion(req.vendor._id, req.body.productId, req.body.days, req.body.placement);
     res.status(201).json({ promotion });
   }
 );
@@ -97,6 +101,8 @@ adminRouter.get('/promotions', adminOnly, async (req, res) => {
   res.json({
     enabled: settings.promotionEnabled,
     pricePerDay: settings.promotionPricePerDay,
+    bannerPricePerDay: settings.bannerPricePerDay,
+    bannerSlotsLeft: await bannerSlotsLeft(settings),
     earned: totals[0]?.earned ?? 0,
     products: options(products),
     promotions,
@@ -105,6 +111,7 @@ adminRouter.get('/promotions', adminOnly, async (req, res) => {
 
 const grantSchema = z.object({
   productId,
+  placement,
   days,
   price: z.number().int('Use a whole number of Naira').min(0).optional(),
   note: z.string().trim().max(200).optional(),

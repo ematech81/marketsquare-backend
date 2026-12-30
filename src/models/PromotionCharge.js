@@ -6,6 +6,7 @@ const chargeSchema = new mongoose.Schema(
     vendor: { type: mongoose.Schema.Types.ObjectId, ref: 'Vendor', required: true, index: true },
     product: { type: mongoose.Schema.Types.ObjectId, ref: 'Product', required: true },
     days: { type: Number, required: true, min: 1 },
+    placement: { type: String, enum: ['sponsored', 'banner'], default: 'sponsored' },
     // Fixed when payment starts, so a later price change does not affect it.
     price: { type: Number, required: true, min: 1 },
     reference: { type: String, required: true, unique: true },

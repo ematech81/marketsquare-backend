@@ -153,7 +153,7 @@ test('a vendor with an empty wallet can pay through KoraPay, and it starts only 
   await paid(asked.reference, 3500);
   await paid(asked.reference, 3500);
   const back = await call('POST', '/vendor/promotions/confirm', { token: seller, body: { reference: asked.reference } });
-  assert.deepEqual(back.data, { status: 'paid', outcome: 'started' });
+  assert.deepEqual(back.data, { status: 'paid', outcome: 'started', placement: 'sponsored' });
   assert.equal(await Promotion.countDocuments({ source: 'card', price: 3500 }), 1);
   assert.equal(await balance(), 0);
 });
@@ -180,6 +180,73 @@ test('a missed notification is caught by the recheck', async () => {
   await recheckPromotionPayments(new Date(Date.now() + 11 * 60 * 1000));
   assert.equal((await PromotionCharge.findOne({ reference: asked.reference })).status, 'paid');
   assert.equal(await Promotion.countDocuments({ source: 'card' }), 1);
+});
+
+const design = { title: 'Shoe banner', image: { url: 'https://res.cloudinary.com/demo/image/upload/shoe.jpg' }, alt: 'Blue running shoe' };
+const publish = (id) => call('POST', `/admin/promotions/${id}/publish`, { token: admin, body: design });
+const homepage = async () => (await call('GET', '/banners')).data.banners;
+
+test('a paid homepage banner waits for its design, and the paid days start when it is published', async () => {
+  await Promotion.deleteMany({});
+  await Vendor.updateOne({ _id: vendor._id }, { walletBalance: 30000 });
+  const bought = await call('POST', '/vendor/promotions', { token: seller, body: { productId: String(mine._id), days: 7, placement: 'banner' } });
+  assert.equal(bought.status, 201);
+  assert.equal(await balance(), 9000); // 7 x 3,000
+  assert.equal(bought.data.promotion.startsAt, undefined);
+  assert.equal((await homepage()).length, 0);
+  // It is not also a Sponsored product.
+  assert.equal((await call('GET', '/promoted')).data.products.length, 0);
+
+  assert.equal((await call('POST', `/admin/promotions/${bought.data.promotion._id}/publish`, { token: seller, body: design })).status, 403);
+  assert.equal((await publish(bought.data.promotion._id)).status, 201);
+  assert.equal((await publish(bought.data.promotion._id)).status, 409);
+  const [slide] = await homepage();
+  assert.equal(slide.link, '/products/blue-running-shoe');
+  const started = await Promotion.findById(bought.data.promotion._id);
+  assert.equal(Math.round((started.endsAt - started.startsAt) / 86400000), 7);
+});
+
+test('a paid banner cannot be hidden or removed, and ending it refunds the unused days and takes it down', async () => {
+  const [row] = (await call('GET', '/admin/banners', { token: admin })).data.banners;
+  assert.equal((await call('PATCH', `/admin/banners/${row._id}/active`, { token: admin, body: { active: false } })).status, 409);
+  assert.equal((await call('DELETE', `/admin/banners/${row._id}`, { token: admin })).status, 409);
+  await call('PATCH', `/admin/promotions/${row.promotion}/cancel`, { token: admin });
+  assert.equal(await balance(), 9000 + 18000); // 6 whole days of 7
+  assert.equal((await homepage()).length, 0);
+});
+
+test('turning a request down before it is published gives all the money back', async () => {
+  const before = await balance();
+  const { data } = await call('POST', '/vendor/promotions', { token: seller, body: { productId: String(mine._id), days: 7, placement: 'banner' } });
+  await call('PATCH', `/admin/promotions/${data.promotion._id}/cancel`, { token: admin });
+  assert.equal(await balance(), before);
+});
+
+test('only as many banners are sold as there are slots, and a late payment goes to the wallet', async () => {
+  await Promotion.deleteMany({});
+  await Vendor.updateOne({ _id: vendor._id }, { walletBalance: 100000 });
+  await call('PUT', '/admin/settings', { token: admin, body: { defaultCommissionRate: 10, minPayoutAmount: 10000, bannerSlots: 1 } });
+  await payByCard(String(mine._id)); // a sponsored payment, not a banner
+  const second = await listing('Red Shoe', { vendor: vendor._id });
+  const buyBanner = (id) => call('POST', '/vendor/promotions', { token: seller, body: { productId: String(id), days: 7, placement: 'banner' } });
+  const both = await Promise.all([buyBanner(mine._id), buyBanner(second._id)]);
+  assert.deepEqual(both.map((r) => r.status).sort(), [201, 409]);
+  assert.equal(await balance(), 79000);
+  assert.equal((await call('GET', '/vendor/promotions', { token: seller })).data.bannerSlotsLeft, 0);
+
+  const loser = both[0].status === 201 ? second : mine;
+  const charge = await PromotionCharge.create({ vendor: vendor._id, product: loser._id, days: 7, price: 21000, placement: 'banner', reference: 'SQM-PRM-full' });
+  await paid(charge.reference, 21000);
+  assert.equal((await PromotionCharge.findById(charge._id)).outcome, 'wallet');
+  assert.equal(await balance(), 100000);
+});
+
+test('a banner comes off the homepage by itself when its days end', async () => {
+  const booking = await Promotion.findOne({ placement: 'banner' });
+  await publish(booking._id);
+  assert.equal((await homepage()).length, 1);
+  await mongoose.model('Banner').updateOne({ promotion: booking._id }, { endsAt: new Date(Date.now() - 1000) });
+  assert.equal((await homepage()).length, 0);
 });
 
 test('when promotions are switched off, vendors cannot buy', async () => {
