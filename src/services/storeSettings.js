@@ -22,6 +22,9 @@ const DEFAULTS = {
   payoutHoldDays: 7,
   // A vendor's first 3 deliveries wait this many extra days, while they have no track record.
   newVendorExtraHoldDays: 7,
+  // Vendors pay this per day to have a product shown as "Sponsored", from their wallet balance.
+  promotionEnabled: true,
+  promotionPricePerDay: 500,
 };
 
 async function getStoreSettings() {

@@ -1,5 +1,6 @@
 const router = require('express').Router();
 const PayoutRequest = require('../models/PayoutRequest');
+const Promotion = require('../models/Promotion');
 const Shipment = require('../models/Shipment');
 const Vendor = require('../models/Vendor');
 const { protect, requireRole } = require('../middleware/auth');
@@ -44,6 +45,8 @@ router.get('/earnings', async (req, res) => {
     // What Square Market holds for vendors: not yet payable (pending) and payable now (available), including payouts already asked for.
     owed: { pending: balances[0]?.pending ?? 0, available: balances[0]?.available ?? 0, payoutsRequested: requested[0]?.total ?? 0, payoutsRequestedCount: requested[0]?.count ?? 0 },
     openDisputes: disputes,
+    // Money vendors paid to be promoted, less anything given back.
+    promotions: (await Promotion.aggregate([{ $group: { _id: null, total: { $sum: { $subtract: ['$price', '$refunded'] } } } }]))[0]?.total ?? 0,
     vendors: vendors
       .map((v) => ({
         id: v._id,

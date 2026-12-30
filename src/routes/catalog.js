@@ -7,6 +7,7 @@ const { findOrCreateCategory } = require('../services/categories');
 const { loadAll, withDescendants, pathOf } = require('../services/categoryTree');
 const { categoryLimiter } = require('../middleware/rateLimit');
 const { blockedVendorIds } = require('../services/sellers');
+const { promotedProducts } = require('../services/promotions');
 
 const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -43,6 +44,8 @@ const publicProduct = (p) => ({
   updatedAt: p.updatedAt,
   seller: p.vendor ? { id: p.vendor._id, name: p.vendor.businessName } : { id: null, name: 'Square Market' },
 });
+
+const asSponsored = (p) => ({ ...publicProduct(p), sponsored: true });
 
 // A vendor or admin who cannot find their category adds it. It joins the one shared list used everywhere.
 router.post('/categories', protect, requireRole('vendor', 'admin'), categoryLimiter, async (req, res) => {
@@ -101,12 +104,52 @@ router.get('/products', async (req, res) => {
       .populate('vendor', 'businessName'),
   ]);
 
+  // Paid placements that match the same search and filters, shown above the results and labelled "Sponsored".
+  const sponsored = page === 1 ? await promotedProducts({ limit: 4, extra: filter }) : [];
+
   res.json({
+    sponsored: sponsored.map(asSponsored),
     products: products.map(publicProduct),
     page,
     pages: Math.max(1, Math.ceil(total / limit)),
     total,
   });
+});
+
+// Every promoted product, for the homepage row and the "View more" page.
+router.get('/promoted', async (req, res) => {
+  const limit = Math.min(48, Math.max(1, parseInt(req.query.limit, 10) || 48));
+  res.json({ products: (await promotedProducts({ limit })).map(asSponsored) });
+});
+
+// "You may also like", for the product, cart and checkout pages. for=<ids> are the products already being looked at:
+// they are left out, promoted products come first, and the rest come from the same categories.
+router.get('/recommended', async (req, res) => {
+  const limit = Math.min(12, Math.max(1, parseInt(req.query.limit, 10) || 6));
+  const ids = String(req.query.for ?? '').split(',').filter((v) => /^[a-f0-9]{24}$/i.test(v)).slice(0, 30);
+  const seen = await Product.find({ _id: { $in: ids } }).select('category');
+  const categories = seen.map((p) => p.category);
+  const except = { _id: { $nin: ids } };
+
+  // Promoted products in the same categories first, then any other promoted one.
+  const near = categories.length ? await promotedProducts({ limit, extra: { ...except, category: { $in: categories } } }) : [];
+  const far = await promotedProducts({ limit, extra: { _id: { $nin: [...ids, ...near.map((p) => p._id)] } } });
+  const sponsored = [...near, ...far].slice(0, limit);
+
+  const rest = sponsored.length < limit
+    ? await Product.find({
+        status: 'active',
+        stock: { $gt: 0 },
+        vendor: { $nin: await blockedVendorIds() },
+        category: { $in: categories },
+        _id: { $nin: [...ids, ...sponsored.map((p) => p._id)] },
+      })
+        .sort({ ratingAverage: -1, createdAt: -1 })
+        .limit(limit - sponsored.length)
+        .populate('category', 'name slug')
+        .populate('vendor', 'businessName')
+    : [];
+  res.json({ products: [...sponsored.map(asSponsored), ...rest.map(publicProduct)] });
 });
 
 router.get('/products/:slug', async (req, res) => {

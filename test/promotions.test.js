@@ -1,0 +1,123 @@
+// Paid promotion: who pays, what shoppers see, and what comes back when one is ended early.
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const mongoose = require('mongoose');
+const bcrypt = require('bcryptjs');
+const { MongoMemoryReplSet } = require('mongodb-memory-server');
+
+process.env.JWT_SECRET = 'test-secret';
+
+const app = require('../src/app');
+const User = require('../src/models/User');
+const Vendor = require('../src/models/Vendor');
+const Product = require('../src/models/Product');
+const Promotion = require('../src/models/Promotion');
+const Category = require('../src/models/Category');
+const WalletTransaction = require('../src/models/WalletTransaction');
+
+let mongod;
+let server;
+let base;
+let admin;
+let seller;
+let vendor;
+let category;
+let mine;
+let other;
+
+const call = async (method, path, { token, body } = {}) => {
+  const res = await fetch(base + path, {
+    method,
+    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  return { status: res.status, data: await res.json() };
+};
+const login = async (email) => (await call('POST', '/auth/login', { body: { email, password: 'password123' } })).data.token;
+const listing = (title, extra) =>
+  Product.create({ title, slug: title.toLowerCase().replace(/\W+/g, '-'), description: 'A good product.', category: category._id, price: 5000, stock: 5, status: 'active', ...extra });
+
+before(async () => {
+  mongod = await MongoMemoryReplSet.create({ replSet: { count: 1 }, instanceOpts: [{ launchTimeout: 90000 }] });
+  await mongoose.connect(mongod.getUri());
+  await Promise.all(Object.values(mongoose.models).map((m) => m.init()));
+  server = app.listen(0);
+  base = `http://127.0.0.1:${server.address().port}/api`;
+  const password = await bcrypt.hash('password123', 10);
+  await User.create({ name: 'Boss', email: 'boss@example.com', phone: '08030000000', passwordHash: password, role: 'admin' });
+  const owner = await User.create({ name: 'Sam', email: 'sam@example.com', phone: '08030000001', passwordHash: password, role: 'vendor' });
+  vendor = await Vendor.create({ user: owner._id, businessName: 'Sam Stores', phone: '08030000001', status: 'approved', walletBalance: 10000, category: 'Fashion', city: 'Ikeja', state: 'Lagos', idType: 'nin', idNumber: '12345678901', bank: { bankName: 'GTBank', accountNumber: '0123456789', accountName: 'Sam Stores' } });
+  category = await Category.create({ name: 'Fashion', slug: 'fashion' });
+  mine = await listing('Blue Running Shoe', { vendor: vendor._id });
+  other = await listing('House Leather Belt');
+  admin = await login('boss@example.com');
+  seller = await login('sam@example.com');
+});
+
+after(async () => {
+  server.close();
+  await mongoose.disconnect();
+  await mongod.stop();
+});
+
+const balance = async () => (await Vendor.findById(vendor._id)).walletBalance;
+const buy = (productId, days = 7) => call('POST', '/vendor/promotions', { token: seller, body: { productId, days } });
+
+test('a vendor cannot promote what they cannot pay for, or someone else\'s product', async () => {
+  assert.equal((await buy(String(mine._id), 30)).status, 409); // 30 x 500 = 15,000, more than the wallet holds
+  assert.equal((await buy(String(other._id))).status, 404);
+  assert.equal(await balance(), 10000);
+  assert.equal(await Promotion.countDocuments(), 0);
+});
+
+test('buying takes the money from the wallet once, even when asked twice at the same moment', async () => {
+  const results = await Promise.all([buy(String(mine._id)), buy(String(mine._id))]);
+  assert.deepEqual(results.map((r) => r.status).sort(), [201, 409]);
+  assert.equal(await balance(), 6500);
+  assert.equal(await WalletTransaction.countDocuments({ vendor: vendor._id, type: 'promotion', amount: -3500 }), 1);
+});
+
+test('shoppers see it labelled Sponsored in the row, in search and as a suggestion', async () => {
+  const row = (await call('GET', '/promoted')).data.products;
+  assert.deepEqual(row.map((p) => [p.title, p.sponsored]), [['Blue Running Shoe', true]]);
+  assert.equal((await call('GET', '/products?q=shoe')).data.sponsored.length, 1);
+  assert.equal((await call('GET', '/products?q=belt')).data.sponsored.length, 0);
+  const suggested = (await call('GET', `/recommended?for=${other._id}`)).data.products;
+  assert.equal(suggested[0].title, 'Blue Running Shoe');
+  assert.equal(suggested[0].sponsored, true);
+  // Never the thing already being looked at.
+  assert.ok((await call('GET', `/recommended?for=${mine._id}`)).data.products.every((p) => p.title !== 'Blue Running Shoe'));
+});
+
+test('it is not shown while out of stock or while the seller is suspended', async () => {
+  await Product.updateOne({ _id: mine._id }, { stock: 0 });
+  assert.equal((await call('GET', '/promoted')).data.products.length, 0);
+  await Product.updateOne({ _id: mine._id }, { stock: 5 });
+  await Vendor.updateOne({ _id: vendor._id }, { status: 'suspended' });
+  assert.equal((await call('GET', '/promoted')).data.products.length, 0);
+  await Vendor.updateOne({ _id: vendor._id }, { status: 'approved' });
+});
+
+test('ending it early gives back the unused whole days, once', async () => {
+  const promotion = await Promotion.findOne({ product: mine._id });
+  const res = await call('PATCH', `/admin/promotions/${promotion._id}/cancel`, { token: admin });
+  assert.equal(res.status, 200);
+  assert.equal(res.data.promotion.refunded, 3000); // 6 whole days of 7 were left
+  assert.equal(await balance(), 9500);
+  assert.equal((await call('PATCH', `/admin/promotions/${promotion._id}/cancel`, { token: admin })).status, 409);
+  assert.equal(await balance(), 9500);
+});
+
+test('the admin can promote any product and record money received, and the income is counted', async () => {
+  const res = await call('POST', '/admin/promotions', { token: admin, body: { productId: String(other._id), days: 10, price: 4000, note: 'Paid by transfer' } });
+  assert.equal(res.status, 201);
+  assert.equal((await call('POST', '/admin/promotions', { token: seller, body: { productId: String(mine._id), days: 10 } })).status, 403);
+  const list = (await call('GET', '/admin/promotions', { token: admin })).data;
+  assert.equal(list.earned, 4500); // 500 kept from the cancelled one, plus 4,000
+  assert.equal((await call('GET', '/admin/earnings', { token: admin })).data.promotions, 4500);
+});
+
+test('when promotions are switched off, vendors cannot buy', async () => {
+  await call('PUT', '/admin/settings', { token: admin, body: { defaultCommissionRate: 10, minPayoutAmount: 10000, promotionEnabled: false } });
+  assert.equal((await buy(String(mine._id))).status, 403);
+});

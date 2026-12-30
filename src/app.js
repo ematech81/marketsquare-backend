@@ -33,6 +33,8 @@ app.use('/api/admin', require('./routes/adminVendorTools'));
 app.use('/api/admin', require('./routes/adminEarnings'));
 app.use('/api/admin', require('./routes/adminReturns'));
 app.use('/api/admin', require('./routes/banners').adminRouter);
+app.use('/api/admin', require('./routes/promotions').adminRouter);
+app.use('/api/vendor', require('./routes/promotions').vendorRouter);
 app.use('/api/vendor', require('./routes/vendorProducts'));
 app.use('/api/vendor', require('./routes/vendorOrders'));
 app.use('/api/vendor', require('./routes/vendorWallet'));

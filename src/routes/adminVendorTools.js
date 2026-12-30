@@ -31,6 +31,8 @@ const settingsSchema = z.object({
   codMaxAmount: z.number().int('Use a whole number of Naira').min(0).optional(),
   payoutHoldDays: z.number().int('Use a whole number of days').min(0).max(60).optional(),
   newVendorExtraHoldDays: z.number().int('Use a whole number of days').min(0).max(60).optional(),
+  promotionEnabled: z.boolean().optional(),
+  promotionPricePerDay: z.number().int('Use a whole number of Naira').min(0).max(1000000).optional(),
 });
 
 // How this vendor's listings are checked: 'auto' follows the store's setting, 'always' checks every listing,

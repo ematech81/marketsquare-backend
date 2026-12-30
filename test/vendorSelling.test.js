@@ -101,7 +101,7 @@ after(async () => {
 test('store rules start with sensible defaults and only the admin can change them', async () => {
   assert.equal((await call('GET', '/admin/settings', { token: zara })).status, 403);
   const res = await call('GET', '/admin/settings', { token: admin });
-  assert.deepEqual(res.data.settings, { defaultCommissionRate: 10, minPayoutAmount: 10000, requireListingApproval: true, codEnabled: true, codMaxAmount: 100000, payoutHoldDays: 7, newVendorExtraHoldDays: 7, listingReviewMode: 'all', provenAfterApprovals: 3 });
+  assert.deepEqual(res.data.settings, { defaultCommissionRate: 10, minPayoutAmount: 10000, requireListingApproval: true, codEnabled: true, codMaxAmount: 100000, payoutHoldDays: 7, newVendorExtraHoldDays: 7, promotionEnabled: true, promotionPricePerDay: 500, listingReviewMode: 'all', provenAfterApprovals: 3 });
   assert.equal((await call('PUT', '/admin/settings', { token: admin, body: { defaultCommissionRate: 150, minPayoutAmount: 5000, requireListingApproval: true } })).status, 400);
   // The tests below are about selling and payouts, not the waiting period, so earnings are available at once.
   // The waiting period has its own tests (test/delivery.test.js).
