@@ -28,6 +28,8 @@ const DEFAULTS = {
   // A place on the homepage banner, which the admin designs. At most bannerSlots can be sold at once (0 sells none).
   bannerPricePerWeek: 5000,
   bannerSlots: 10,
+  // Paid banners go live at once with a ready-made design. Off: they wait for the admin to publish them.
+  bannerAutoPublish: true,
 };
 
 async function getStoreSettings() {

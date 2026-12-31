@@ -186,8 +186,33 @@ const design = { title: 'Shoe banner', image: { url: 'https://res.cloudinary.com
 const publish = (id) => call('POST', `/admin/promotions/${id}/publish`, { token: admin, body: design });
 const homepage = async () => (await call('GET', '/banners')).data.banners;
 
-test('a paid homepage banner waits for its design, and the paid days start when it is published', async () => {
+test('a paid banner goes live at once with a ready-made design that follows the product', async () => {
   await Promotion.deleteMany({});
+  await Product.updateOne({ _id: mine._id }, { images: [{ url: 'https://res.cloudinary.com/demo/image/upload/shoe.jpg' }] });
+  await Vendor.updateOne({ _id: vendor._id }, { walletBalance: 30000 });
+  const { data } = await call('POST', '/vendor/promotions', { token: seller, body: { productId: String(mine._id), days: 7, placement: 'banner' } });
+  assert.ok(data.promotion.startsAt);
+  const [slide] = await homepage();
+  assert.deepEqual([slide.card.title, slide.card.price, slide.link, slide.image], ['Blue Running Shoe', 5000, '/products/blue-running-shoe', undefined]);
+  await Product.updateOne({ _id: mine._id }, { price: 4500 });
+  assert.equal((await homepage())[0].card.price, 4500);
+  await Product.updateOne({ _id: mine._id }, { stock: 0 });
+  assert.equal((await homepage()).length, 0);
+  await Product.updateOne({ _id: mine._id }, { stock: 5, price: 5000 });
+
+  const [row] = (await call('GET', '/admin/banners', { token: admin })).data.banners;
+  assert.equal((await call('PATCH', `/admin/banners/${row._id}/theme`, { token: admin, body: { theme: 'royal' } })).status, 200);
+  assert.equal((await homepage())[0].card.theme, 'royal');
+  // Uploading a design replaces the ready-made one.
+  await call('PUT', `/admin/banners/${row._id}`, { token: admin, body: design });
+  const [own] = await homepage();
+  assert.deepEqual([own.card, own.image], [undefined, design.image.url]);
+});
+
+test('with automatic publishing off, a paid banner waits, and the paid days start when it is published', async () => {
+  await call('PUT', '/admin/settings', { token: admin, body: { defaultCommissionRate: 10, minPayoutAmount: 10000, bannerAutoPublish: false } });
+  await Promotion.deleteMany({});
+  await mongoose.model('Banner').deleteMany({});
   await Vendor.updateOne({ _id: vendor._id }, { walletBalance: 30000 });
   const bought = await call('POST', '/vendor/promotions', { token: seller, body: { productId: String(mine._id), days: 7, placement: 'banner' } });
   assert.equal(bought.status, 201);
@@ -204,6 +229,15 @@ test('a paid homepage banner waits for its design, and the paid days start when 
   assert.equal(slide.link, '/products/blue-running-shoe');
   const started = await Promotion.findById(bought.data.promotion._id);
   assert.equal(Math.round((started.endsAt - started.startsAt) / 86400000), 7);
+});
+
+test('a waiting banner can be published with a ready-made design', async () => {
+  const second = await listing('Green Shoe', { vendor: vendor._id, images: [{ url: 'https://res.cloudinary.com/demo/image/upload/green.jpg' }] });
+  const { data } = await call('POST', '/admin/promotions', { token: admin, body: { productId: String(second._id), days: 7, placement: 'banner' } });
+  assert.equal((await call('POST', `/admin/promotions/${data.promotion._id}/publish`, { token: admin, body: { ready: true } })).status, 201);
+  assert.ok((await homepage()).some((s) => s.card?.title === 'Green Shoe'));
+  await call('PATCH', `/admin/promotions/${data.promotion._id}/cancel`, { token: admin });
+  await Product.deleteOne({ _id: second._id });
 });
 
 test('a paid banner cannot be hidden or removed, and ending it refunds the unused days and takes it down', async () => {

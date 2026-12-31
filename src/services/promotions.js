@@ -74,10 +74,41 @@ async function create(product, days, fields) {
   const startsAt = new Date();
   const dates = fields.placement === BANNER ? {} : { startsAt, endsAt: new Date(startsAt.getTime() + days * DAY) };
   const promotion = await Promotion.create({ product: product._id, vendor: product.vendor, days, ...dates, ...fields });
-  if (fields.placement === BANNER && fields.source !== 'admin') {
-    notifyAdmins({ type: 'admin_banner_request', title: 'A banner to design', body: `${product.title}: paid for ${days} days on the homepage banner.`, link: '/promotions' });
+  if (fields.placement !== BANNER) return promotion;
+
+  const { bannerAutoPublish } = await getStoreSettings();
+  if (bannerAutoPublish) await goLive(promotion, product);
+  if (fields.source !== 'admin') {
+    notifyAdmins(
+      bannerAutoPublish
+        ? { type: 'admin_banner_live', title: 'A new paid banner is live', body: `${product.title}, for ${days} days. You can change its design or end it.`, link: '/banners' }
+        : { type: 'admin_banner_request', title: 'A banner to publish', body: `${product.title}: paid for ${days} days on the homepage banner.`, link: '/promotions' }
+    );
   }
   return promotion;
+}
+
+// Puts a booked banner on the homepage and starts its paid days. Without an uploaded design it gets a ready-made one.
+// Call inside atomically().
+async function goLive(booking, product, design) {
+  const startsAt = new Date();
+  booking.startsAt = startsAt;
+  booking.endsAt = new Date(startsAt.getTime() + booking.days * DAY);
+  await booking.save();
+  const [last, drawn] = await Promise.all([Banner.findOne().sort({ order: -1 }), Banner.countDocuments({ theme: { $ne: null } })]);
+  const banner = await Banner.create({
+    ...(design ?? { title: product.title.slice(0, 80), alt: product.title.slice(0, 125), theme: Banner.THEMES[drawn % Banner.THEMES.length] }),
+    product: product._id,
+    link: `/products/${product.slug}`,
+    order: (last?.order ?? -1) + 1,
+    promotion: booking._id,
+    endsAt: booking.endsAt,
+  });
+  const vendor = booking.vendor && (await Vendor.findById(booking.vendor).select('user'));
+  if (vendor) {
+    notifyUser(vendor.user, { type: 'banner_live', title: 'Your banner is on the homepage', body: `${product.title}, for ${booking.days} days.`, link: '/promotions' });
+  }
+  return banner;
 }
 
 // A vendor pays from their available wallet balance. Taking the money and starting the promotion happen together.
@@ -117,35 +148,16 @@ async function grantPromotion({ productId, days, price = 0, note, placement = 's
   });
 }
 
-// The design is ready: the banner goes on the homepage and the paid days start now.
-async function publishBanner(id, { image, mobileImage, alt, title }) {
+// The admin publishes a waiting banner, with their own design or (null) a ready-made one.
+async function publishBanner(id, design) {
   return atomically(async () => {
-    const startsAt = new Date();
     const booking = await Promotion.findOne({ _id: id, placement: BANNER, cancelledAt: null, startsAt: null });
     if (!booking) throw new HttpError(409, 'This banner is not waiting for a design');
     const product = await Product.findById(booking.product);
     if (!product || product.status !== 'active') {
       throw new HttpError(409, 'This product is not live, so its banner cannot be published. Turn the request down to give the money back');
     }
-    booking.startsAt = startsAt;
-    booking.endsAt = new Date(startsAt.getTime() + booking.days * DAY);
-    await booking.save();
-    const last = await Banner.findOne().sort({ order: -1 });
-    const banner = await Banner.create({
-      title,
-      image,
-      mobileImage,
-      alt,
-      link: `/products/${product.slug}`,
-      order: (last?.order ?? -1) + 1,
-      promotion: booking._id,
-      endsAt: booking.endsAt,
-    });
-    const vendor = booking.vendor && (await Vendor.findById(booking.vendor).select('user'));
-    if (vendor) {
-      notifyUser(vendor.user, { type: 'banner_live', title: 'Your banner is on the homepage', body: `${product.title}, for ${booking.days} days.`, link: '/promotions' });
-    }
-    return banner;
+    return goLive(booking, product, design);
   });
 }
 
@@ -224,6 +236,7 @@ async function confirmCharge(reference, amount, currency) {
     const product = await Product.findOne({ _id: open.product, vendor: open.vendor });
     const vendor = await Vendor.findOneAndUpdate({ _id: open.vendor }, { $inc: { walletBalance: 0 } }, { new: true });
     let blocked = false;
+    let started;
     try {
       await checkProduct(product, open.placement);
       if (open.placement === BANNER) await takeBannerSlot(await getStoreSettings());
@@ -237,16 +250,18 @@ async function confirmCharge(reference, amount, currency) {
       await WalletTransaction.create({ vendor: open.vendor, type: 'promotion_refund', amount: open.price, note: 'Your payment arrived, but the product could not be promoted' });
     } else {
       open.outcome = 'started';
-      await create(product, open.days, { price: open.price, placement: open.placement, source: 'card', note: reference });
+      started = await create(product, open.days, { price: open.price, placement: open.placement, source: 'card', note: reference });
     }
     await open.save();
+    // A banner that went straight live has already told the vendor so.
+    if (open.placement === BANNER && started?.startsAt) return open;
     notifyUser(vendor?.user, {
       type: 'promotion_paid',
       title: blocked ? 'Promotion money is in your wallet' : open.placement === BANNER ? 'Banner payment received' : 'Your promotion has started',
       body: blocked
         ? 'We received your payment, but that product could not be promoted.'
         : open.placement === BANNER
-          ? `We will design your banner for ${product.title} and tell you when it is live.`
+          ? `We will publish your banner for ${product.title} and tell you when it is live.`
           : product.title,
       link: '/promotions',
     });

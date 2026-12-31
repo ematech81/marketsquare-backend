@@ -4,11 +4,22 @@ const mongoose = require('mongoose');
 // width and height (pixels) let the home page be shaped to fit the designs, so nothing important is cropped.
 const imageSchema = new mongoose.Schema({ url: { type: String, required: true }, publicId: String, width: Number, height: Number }, { _id: false });
 
+// Colours of the ready-made designs, which the store draws from the product's photo and price.
+const THEMES = ['sunset', 'night', 'forest', 'royal', 'plum', 'cream'];
+
 const bannerSchema = new mongoose.Schema(
   {
     // A name for the admin's own list, e.g. "October promo". Never shown to customers.
     title: { type: String, required: true, trim: true, maxlength: 80 },
-    image: { type: imageSchema, required: true },
+    // Empty on a ready-made design, which has a theme and a product instead.
+    image: {
+      type: imageSchema,
+      required: function needsPicture() {
+        return !this.theme;
+      },
+    },
+    theme: { type: String, enum: THEMES },
+    product: { type: mongoose.Schema.Types.ObjectId, ref: 'Product' },
     // Optional taller design for phones. Without it, phones show the wide image.
     mobileImage: { type: imageSchema },
     // A description of the picture, for people who cannot see it and for search engines.
@@ -26,3 +37,4 @@ const bannerSchema = new mongoose.Schema(
 );
 
 module.exports = mongoose.model('Banner', bannerSchema);
+module.exports.THEMES = THEMES;
