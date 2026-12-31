@@ -26,7 +26,7 @@ const DEFAULTS = {
   promotionEnabled: true,
   promotionPricePerDay: 500,
   // A place on the homepage banner, which the admin designs. At most bannerSlots can be sold at once (0 sells none).
-  bannerPricePerDay: 3000,
+  bannerPricePerWeek: 5000,
   bannerSlots: 10,
 };
 

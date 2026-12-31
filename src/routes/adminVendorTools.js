@@ -33,7 +33,7 @@ const settingsSchema = z.object({
   newVendorExtraHoldDays: z.number().int('Use a whole number of days').min(0).max(60).optional(),
   promotionEnabled: z.boolean().optional(),
   promotionPricePerDay: z.number().int('Use a whole number of Naira').min(0).max(1000000).optional(),
-  bannerPricePerDay: z.number().int('Use a whole number of Naira').min(0).max(1000000).optional(),
+  bannerPricePerWeek: z.number().int('Use a whole number of Naira').min(0).max(1000000).optional(),
   bannerSlots: z.number().int().min(0).max(50, 'At most 50 paid banners').optional(),
 });
 

@@ -24,7 +24,9 @@ const notOver = () => ({ cancelledAt: null, $or: [{ endsAt: null }, { endsAt: { 
 const openBanners = () => ({ placement: BANNER, ...notOver() });
 
 const bannerSlotsLeft = async (settings) => Math.max(0, settings.bannerSlots - (await Promotion.countDocuments(openBanners())));
-const priceOf = (settings, placement, days) => days * (placement === BANNER ? settings.bannerPricePerDay : settings.promotionPricePerDay);
+// Sponsored is priced per day, a banner per week.
+const priceOf = (settings, placement, days) =>
+  placement === BANNER ? Math.round((days / 7) * settings.bannerPricePerWeek) : days * settings.promotionPricePerDay;
 
 // The ids of products being promoted right now, in a new random order each time, so every advertiser gets a turn.
 async function promotedIds() {

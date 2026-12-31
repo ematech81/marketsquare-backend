@@ -16,6 +16,7 @@ const { releaseDueEarnings } = require('../services/wallet');
 const { notifyUser } = require('../services/notifications');
 
 const DURATIONS = [7, 14, 30];
+const BANNER_DURATIONS = [7, 14, 28]; // whole weeks
 const productId = z.string().regex(/^[a-f0-9]{24}$/i, 'Choose a product');
 const days = z.number().int().min(1, 'Choose at least 1 day').max(90, 'At most 90 days');
 const placement = z.enum(['sponsored', 'banner']).default('sponsored');
@@ -37,16 +38,24 @@ vendorRouter.get('/promotions', vendorOnly, async (req, res) => {
   res.json({
     enabled: settings.promotionEnabled,
     pricePerDay: settings.promotionPricePerDay,
-    bannerPricePerDay: settings.bannerPricePerDay,
+    bannerPricePerWeek: settings.bannerPricePerWeek,
     bannerSlotsLeft: await bannerSlotsLeft(settings),
     durations: DURATIONS,
+    bannerDurations: BANNER_DURATIONS,
     balance: vendor.walletBalance,
     products: options(products),
     promotions,
   });
 });
 
-const purchase = validate(z.object({ productId, placement, days: days.refine((d) => DURATIONS.includes(d), 'Choose 7, 14 or 30 days') }));
+const purchase = validate(
+  z
+    .object({ productId, placement, days })
+    .refine((b) => (b.placement === 'banner' ? BANNER_DURATIONS : DURATIONS).includes(b.days), {
+      path: ['days'],
+      message: 'Choose 7, 14 or 30 days, or 1, 2 or 4 weeks for a banner',
+    })
+);
 
 // Where KoraPay sends the vendor back to: the dashboard they are using, if it is one of ours.
 const dashboardUrl = (req) => {
@@ -101,7 +110,7 @@ adminRouter.get('/promotions', adminOnly, async (req, res) => {
   res.json({
     enabled: settings.promotionEnabled,
     pricePerDay: settings.promotionPricePerDay,
-    bannerPricePerDay: settings.bannerPricePerDay,
+    bannerPricePerWeek: settings.bannerPricePerWeek,
     bannerSlotsLeft: await bannerSlotsLeft(settings),
     earned: totals[0]?.earned ?? 0,
     products: options(products),

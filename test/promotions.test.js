@@ -191,7 +191,7 @@ test('a paid homepage banner waits for its design, and the paid days start when 
   await Vendor.updateOne({ _id: vendor._id }, { walletBalance: 30000 });
   const bought = await call('POST', '/vendor/promotions', { token: seller, body: { productId: String(mine._id), days: 7, placement: 'banner' } });
   assert.equal(bought.status, 201);
-  assert.equal(await balance(), 9000); // 7 x 3,000
+  assert.equal(await balance(), 25000); // one week
   assert.equal(bought.data.promotion.startsAt, undefined);
   assert.equal((await homepage()).length, 0);
   // It is not also a Sponsored product.
@@ -211,7 +211,7 @@ test('a paid banner cannot be hidden or removed, and ending it refunds the unuse
   assert.equal((await call('PATCH', `/admin/banners/${row._id}/active`, { token: admin, body: { active: false } })).status, 409);
   assert.equal((await call('DELETE', `/admin/banners/${row._id}`, { token: admin })).status, 409);
   await call('PATCH', `/admin/promotions/${row.promotion}/cancel`, { token: admin });
-  assert.equal(await balance(), 9000 + 18000); // 6 whole days of 7
+  assert.equal(await balance(), 25000 + 4285); // 6 whole days of 7
   assert.equal((await homepage()).length, 0);
 });
 
@@ -231,12 +231,12 @@ test('only as many banners are sold as there are slots, and a late payment goes 
   const buyBanner = (id) => call('POST', '/vendor/promotions', { token: seller, body: { productId: String(id), days: 7, placement: 'banner' } });
   const both = await Promise.all([buyBanner(mine._id), buyBanner(second._id)]);
   assert.deepEqual(both.map((r) => r.status).sort(), [201, 409]);
-  assert.equal(await balance(), 79000);
+  assert.equal(await balance(), 95000);
   assert.equal((await call('GET', '/vendor/promotions', { token: seller })).data.bannerSlotsLeft, 0);
 
   const loser = both[0].status === 201 ? second : mine;
-  const charge = await PromotionCharge.create({ vendor: vendor._id, product: loser._id, days: 7, price: 21000, placement: 'banner', reference: 'SQM-PRM-full' });
-  await paid(charge.reference, 21000);
+  const charge = await PromotionCharge.create({ vendor: vendor._id, product: loser._id, days: 7, price: 5000, placement: 'banner', reference: 'SQM-PRM-full' });
+  await paid(charge.reference, 5000);
   assert.equal((await PromotionCharge.findById(charge._id)).outcome, 'wallet');
   assert.equal(await balance(), 100000);
 });
